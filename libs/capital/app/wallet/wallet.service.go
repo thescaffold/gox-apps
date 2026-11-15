@@ -79,8 +79,13 @@ func (s *WalletService) newTx(acc *capitalaccount.Account, ref string, amt, book
 }
 
 // NewWalletServiceForTest builds a WalletService over an account entity, outside the container.
-func NewWalletServiceForTest(accounts *capitalaccount.AccountEntity) *WalletService {
-	return &WalletService{accountEntity: accounts}
+// Transactions, when given, let its ledger legs (DoubleDefault, Withdraw) write.
+func NewWalletServiceForTest(accounts *capitalaccount.AccountEntity, transactions ...*capitaltransaction.TransactionEntity) *WalletService {
+	s := &WalletService{accountEntity: accounts}
+	if len(transactions) > 0 {
+		s.transactionEntity = transactions[0]
+	}
+	return s
 }
 
 // walletInitMu serialises Init's find-or-create in this process.

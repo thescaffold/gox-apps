@@ -79,11 +79,14 @@ var PaymentMetaNonRecurrentTypes = map[string]bool{
 
 // ProviderResponse is the rich return value providers emit. TS returns a
 // `[status, title, message, data]` tuple; gox uses a struct for clarity.
+// What Status, Message and Code mean, and when a provider returns an error instead, is described
+// in payment.provider.go.
 type ProviderResponse struct {
 	Status  bool
 	Title   string
-	Message string
-	Data    any // map[string]any or []map[string]any
+	Message string // the provider's reason when Status is false
+	Code    string // the provider's code when Status is false (decline_code, code, or a Code constant)
+	Data    any    // map[string]any or []map[string]any
 }
 
 // CardLinkData is the shape providers should emit in ProviderResponse.Data
@@ -106,9 +109,14 @@ type Provider interface {
 	// (user, client, workspace, amount, currency) tuple.
 	Init(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error)
 	// Verify confirms a previously-initialised reference. Returns the rich
-	// response so the PaymentService can drive card-link side effects.
+	// response so the PaymentService can drive card-link side effects. A nil
+	// error with Status false is a known outcome (not completed, declined); an
+	// error means no answer settled it (*ProviderError).
 	Verify(userID, clientID, workspaceID, reference string, amount float64, currency string) (*ProviderResponse, error)
-	// Charge runs a saved-card charge against the supplied Provider row.
+	// Charge runs a saved-card charge against the supplied Provider row. A nil
+	// error with Status false is a decline (Message, Code); an error means the
+	// outcome is unknown and the charge may have happened: retry with the same
+	// reference (*ProviderError).
 	Charge(provider *capitalprovider.Provider, userID, clientID, workspaceID, reference string, amount float64, currency string) (*ProviderResponse, error)
 }
 
@@ -603,14 +611,25 @@ func (s *PaymentService) chargeLeg(plan *capitalplan.Plan, pay *Payment, _, _ ti
 		row := prov
 		resp, err := p.Charge(&row, plan.UserId, plan.ClientId, plan.WorkspaceId, pay.Reference, amount, prov.Currency)
 		var data any
-		if resp != nil {
+		switch {
+		case err != nil:
+			data = errorMap(err)
+		case resp != nil && resp.Status:
 			data = resp.Data
+		case resp != nil:
+			data = map[string]any{"message": resp.Message, "code": resp.Code}
 		}
 		s.logRequestResponse(pay.Id, LogCharge, map[string]any{
 			"plan": plan, "amount": amount, "currency": currency,
 			"paymentId": pay.Id, "providerName": prov.Name,
 		}, data)
-		if err == nil && resp != nil && resp.Status {
+		if err != nil {
+			// The outcome is unknown: this card may have been charged, so no other
+			// card is tried under the same reference. A retry of the payment asks
+			// the provider again with the same reference.
+			break
+		}
+		if resp != nil && resp.Status {
 			paid = true
 			break
 		}

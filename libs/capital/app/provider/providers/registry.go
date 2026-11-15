@@ -19,3 +19,9 @@ func Register(svc *capitalpayment.PaymentService) {
 	svc.RegisterProvider(NewPaystack())
 	svc.RegisterProvider(NewFlutterwave())
 }
+
+var (
+	_ capitalpayment.CardChecker = (*Stripe)(nil)
+	_ capitalpayment.CardChecker = (*Paystack)(nil)
+	_ capitalpayment.Refunder    = (*Paystack)(nil)
+)

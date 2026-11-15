@@ -46,9 +46,37 @@ import "github.com/thescaffold/gox-apps/libs/capital/app"
 app.AppModule{}
 ```
 
+## Payment providers
+
+`app/provider/providers` implements `payment.Provider` (Init, Verify, Charge) against Stripe, Paystack and Flutterwave. A host registers them on `PaymentService` with `providers.Register(svc)`, or calls them directly. Each reads its settings from the environment:
+
+| Variable | Provider | Meaning |
+|----------|----------|---------|
+| `STR_SECRET_KEY` | Stripe | the secret key (sk_…) |
+| `STR_BASE_URL` | Stripe | the API, default `https://api.stripe.com` (tests point it at a stand-in) |
+| `PSK_SECRET_KEY` | Paystack | the secret key; it also signs Paystack's webhooks |
+| `PSK_BASE_URL` | Paystack | the API, default `https://api.paystack.co` |
+| `FLW_SECRET_KEY`, `FLW_BASE_URL` | Flutterwave | the secret key and API |
+
+**What an answer means** (Stripe and Paystack; see `app/payment/payment.provider.go`):
+
+- `Status: true`, nil error: verified, paid or refunded.
+- `Status: false`, nil error: the provider answered and took nothing. A decline carries the provider's reason in `Message` and its code in `Code` (Stripe's `decline_code` or `code`; `declined`, `invalid_request`; `pending` for a charge accepted but not settled, which its webhook confirms later).
+- An error (`*payment.ProviderError`: `StatusCode`, `Code`, `Message`, `Temporary()`): no answer settled it (network, 5xx, 429, 409, a refused key). A charge may have happened: retry with the same reference, not a new one. Stripe's charges carry an `Idempotency-Key` (the reference and the card), and Paystack refuses a reference twice (Charge then reports what became of the first attempt), so a retry charges once.
+
+Flutterwave still answers every failure as `Status: false` with a nil error.
+
+**Card checks** (`payment.CardChecker`): save a card for later charges and keep no money. `InitCheck` opens one and says how under `"check"`: `setup` (Stripe Checkout in setup mode, nothing charged) or `refund` (Paystack, which saves a card only with a charge: the browser charges the host's amount and `VerifyCheck` refunds it). `VerifyCheck` answers as `Verify`, with the saved card in `Data`. If a Paystack refund fails the card is still saved, with `Code: "refund_failed"`; call `Refund` (`payment.Refunder`) again.
+
+**Webhooks:** `providers.VerifyStripeSignature(header, body, secret, tolerance)` (the `Stripe-Signature` header, the endpoint's whsec_ secret) and `providers.VerifyPaystackSignature(header, body, secret)` (`X-Paystack-Signature`, the secret key) check a webhook's raw body. `SignStripe` and `SignPaystack` make the headers for tests.
+
+**Fakes:** `providers.NewFake(name)` is an in-memory provider for development and tests: no keys, nothing charged. A card email containing `+decline` is declined; `+unreachable` gives a `ProviderError`.
+
 ## Development
 
 ```bash
 go test ./...
 go build ./...
 ```
+
+The Postgres tests (bus handlers, the charge leg) need `CAPITAL_TEST_DB_URL`, a scratch database; they skip without it. Provider tests run against `httptest` stand-ins, with no keys or network.

@@ -8,10 +8,13 @@ package providers
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 
 	capitalpayment "github.com/thescaffold/gox-apps/libs/capital/app/payment"
 	capitalprovider "github.com/thescaffold/gox-apps/libs/capital/app/provider"
@@ -47,12 +50,76 @@ func (p *Paystack) Init(firstName, lastName, email, userID, clientID, workspaceI
 	return map[string]any{"reference": utils.Reference("PSK", 36)}, nil
 }
 
+// InitCheck opens a card check. Paystack saves a card only with a charge, so
+// the browser charges amount (Paystack's smallest charge in currency) and
+// VerifyCheck refunds it.
+func (p *Paystack) InitCheck(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
+	return map[string]any{"reference": utils.Reference("PSK", 36), "check": capitalpayment.CheckRefund}, nil
+}
+
+// VerifyCheck verifies the card check of reference as Verify does, then
+// refunds what it took. When the refund fails the card is still saved
+// (Status true) with Code CodeRefundFailed: call Refund again.
+func (p *Paystack) VerifyCheck(userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	resp, err := p.Verify(userID, clientID, workspaceID, reference, amount, currency)
+	if err != nil || resp == nil || !resp.Status {
+		return resp, err
+	}
+	refund, err := p.Refund(reference, 0, currency)
+	switch {
+	case err != nil:
+		resp.Code, resp.Message = capitalpayment.CodeRefundFailed, "Card verified; refunding the check failed: "+err.Error()
+	case refund == nil || !refund.Status:
+		msg := "no answer"
+		if refund != nil {
+			msg = refund.Message
+		}
+		resp.Code, resp.Message = capitalpayment.CodeRefundFailed, "Card verified; refunding the check failed: "+msg
+	default:
+		resp.Message = "Card verified; the check is refunded"
+	}
+	return resp, nil
+}
+
+// Refund — POST /refund {transaction} — gives back the transaction of
+// reference: amount of it, or all of it when amount is 0. Paystack queues
+// refunds; Status true means it accepted one, or had already reversed the
+// transaction in full.
+func (p *Paystack) Refund(reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	body := map[string]any{"transaction": reference}
+	if amount > 0 {
+		body["amount"] = int64(math.Round(amount))
+		if currency != "" {
+			body["currency"] = currency
+		}
+	}
+	resp, refused, err := p.do("refund", "POST", "/refund", body)
+	if err != nil {
+		return nil, err
+	}
+	if refused != nil {
+		if strings.Contains(strings.ToLower(refused.Message), "fully reversed") {
+			return &capitalpayment.ProviderResponse{Status: true, Title: "Refund", Message: refused.Message,
+				Data: map[string]any{"reference": reference, "status": "processed"}}, nil
+		}
+		return refused.response("Refund failed: "), nil
+	}
+	msg, _ := resp["message"].(string)
+	data, _ := resp["data"].(map[string]any)
+	status, _ := data["status"].(string)
+	return &capitalpayment.ProviderResponse{Status: true, Title: "Refund", Message: orStr(msg, "Refund queued"),
+		Data: map[string]any{"reference": reference, "status": status}}, nil
+}
+
 // Verify mirrors TS — calls GET /transaction/verify/:reference, validates the
 // authorization is reusable, and returns the card-link payload on success.
 func (p *Paystack) Verify(userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
-	resp, err := p.do("GET", "/transaction/verify/"+reference, nil)
+	resp, refused, err := p.do("verify", "GET", "/transaction/verify/"+url.PathEscape(reference), nil)
 	if err != nil {
-		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Charge verification request failed"}, nil
+		return nil, err
+	}
+	if refused != nil {
+		return refused.response("Charge verification failed: "), nil
 	}
 	data, _ := resp["data"].(map[string]any)
 	if data == nil {
@@ -69,7 +136,8 @@ func (p *Paystack) Verify(userID, clientID, workspaceID, reference string, amoun
 		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Request and response has different transaction reference"}, nil
 	}
 	if status != "success" {
-		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Payment verification was not successful"}, nil
+		msg, _ := data["gateway_response"].(string)
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: orStr(msg, "Payment verification was not successful"), Code: status}, nil
 	}
 	if gotAmount < amount {
 		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "The amount paid is less than the expected amount"}, nil
@@ -106,34 +174,92 @@ func (p *Paystack) Verify(userID, clientID, workspaceID, reference string, amoun
 }
 
 // Charge mirrors TS — POST /transaction/charge_authorization with the saved
-// authorization_code, returns paid status.
+// authorization_code, returns paid status. Paystack refuses a reference it has
+// seen, so a retry after a lost answer charges once; Charge then reads what
+// became of the first attempt and answers with that. A failed charge comes back as
+// Status false with Paystack's gateway_response; no answer as an error.
 func (p *Paystack) Charge(provider *capitalprovider.Provider, userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	if provider == nil {
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "No card to charge", Code: capitalpayment.CodeInvalidRequest}, nil
+	}
 	body := map[string]any{
 		"authorization_code": deref(provider.Token),
 		"email":              deref(provider.Email),
-		"amount":             amount,
+		"amount":             int64(math.Round(amount)),
 		"currency":           provider.Currency,
 		"reference":          reference,
 	}
-	resp, err := p.do("POST", "/transaction/charge_authorization", body)
+	resp, refused, err := p.do("charge", "POST", "/transaction/charge_authorization", body)
 	if err != nil {
-		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Provider charge request failed"}, nil
+		return nil, err
+	}
+	if refused != nil {
+		if duplicateReference(refused.Message) {
+			// A retry of a charge Paystack already took (its answer was lost):
+			// Paystack refuses the reference again, so read what became of it.
+			return p.outcomeOf(reference, amount)
+		}
+		return refused.response(""), nil
 	}
 	data, _ := resp["data"].(map[string]any)
 	if data == nil {
-		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Unable to charge provider"}, nil
+		msg, _ := resp["message"].(string)
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: orStr(msg, "Unable to charge provider"), Code: capitalpayment.CodeDeclined}, nil
 	}
-	status, _ := data["status"].(string)
-	if status != "success" {
-		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Provider charge failed"}, nil
-	}
-	return &capitalpayment.ProviderResponse{
-		Status: true, Title: "Payment", Message: "Provider charge successful",
-		Data: map[string]any{"reference": reference, "amount": amount},
-	}, nil
+	return paystackOutcome(data, reference, amount), nil
 }
 
-func (p *Paystack) do(method, path string, body map[string]any) (map[string]any, error) {
+// duplicateReference: Paystack's refusal of a reference it has seen
+// ("Duplicate Transaction Reference").
+func duplicateReference(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "duplicate") && strings.Contains(m, "reference")
+}
+
+// outcomeOf is what became of the transaction of reference.
+func (p *Paystack) outcomeOf(reference string, amount float64) (*capitalpayment.ProviderResponse, error) {
+	resp, refused, err := p.do("charge", "GET", "/transaction/verify/"+url.PathEscape(reference), nil)
+	if err != nil {
+		return nil, err
+	}
+	if refused != nil {
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: refused.StatusCode, Code: refused.Code,
+			Message: "the reference was used before, and its transaction could not be read: " + refused.Message}
+	}
+	data, _ := resp["data"].(map[string]any)
+	if data == nil {
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: http.StatusOK, Message: "the reference was used before, and its transaction could not be read"}
+	}
+	if got, _ := data["amount"].(float64); int64(got) != int64(math.Round(amount)) {
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: http.StatusOK,
+			Message: fmt.Sprintf("the reference was used before for another amount (%d, not %d)", int64(got), int64(math.Round(amount)))}
+	}
+	return paystackOutcome(data, reference, amount), nil
+}
+
+// paystackOutcome reads a transaction's status (a charge's answer, or a
+// verified transaction).
+func paystackOutcome(data map[string]any, reference string, amount float64) *capitalpayment.ProviderResponse {
+	status, _ := data["status"].(string)
+	reason, _ := data["gateway_response"].(string)
+	switch status {
+	case "success":
+		return &capitalpayment.ProviderResponse{
+			Status: true, Title: "Payment", Message: "Provider charge successful",
+			Data: map[string]any{"reference": reference, "amount": amount},
+		}
+	case "failed", "abandoned", "reversed":
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: orStr(reason, "Provider charge failed"), Code: capitalpayment.CodeDeclined}
+	case "pending", "processing", "ongoing", "queued":
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: orStr(reason, "The payment is processing; Paystack confirms it later"), Code: capitalpayment.CodePending}
+	}
+	return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: orStr(reason, "Provider charge failed"), Code: orStr(status, capitalpayment.CodeDeclined)}
+}
+
+// do calls Paystack. A refused request (400, 404, with Paystack's message)
+// settles the call and comes back as a refusal; no answer, and every other
+// error status (401, 403, 409, 429, 5xx), come back as a *ProviderError.
+func (p *Paystack) do(op, method, path string, body map[string]any) (map[string]any, *refusal, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -141,23 +267,38 @@ func (p *Paystack) do(method, path string, body map[string]any) (map[string]any,
 	}
 	req, err := http.NewRequest(method, p.baseURL+path, rdr)
 	if err != nil {
-		return nil, err
+		return nil, nil, &capitalpayment.ProviderError{Provider: "paystack", Op: op, Err: err}
 	}
 	req.Header.Set("Authorization", "Bearer "+p.secretKey)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, &capitalpayment.ProviderError{Provider: "paystack", Op: op, Err: err}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, errors.New("paystack: non-2xx response")
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, &capitalpayment.ProviderError{Provider: "paystack", Op: op, StatusCode: resp.StatusCode, Err: err}
 	}
-	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		var e struct {
+			Message string `json:"message"`
+			Code    string `json:"code"`
+		}
+		_ = json.Unmarshal(raw, &e)
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound {
+			return nil, &refusal{StatusCode: resp.StatusCode, Code: orStr(e.Code, capitalpayment.CodeInvalidRequest), Message: e.Message}, nil
+		}
+		msg := e.Message
+		if msg == "" {
+			msg = strings.TrimSpace(string(raw))
+		}
+		return nil, nil, &capitalpayment.ProviderError{Provider: "paystack", Op: op, StatusCode: resp.StatusCode, Code: e.Code, Message: msg}
+	}
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
+		return nil, nil, &capitalpayment.ProviderError{Provider: "paystack", Op: op, StatusCode: resp.StatusCode, Message: "unreadable answer", Err: err}
 	}
-	return out, nil
+	return out, nil, nil
 }

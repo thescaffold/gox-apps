@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## capital v0.1.0 — declines apart from no answer; card checks without a charge; idempotent charges; webhook helpers; fakes
+
+**Breaking** for hosts that read a nil error from Stripe's or Paystack's Verify or Charge as "the provider answered". Hosts that only look at `Status` keep working, but must now handle an error too.
+
+- **Errors:** a decline or refused request is `Status: false` with a nil error, the provider's reason in `Message` and its code in the new `ProviderResponse.Code` (before: always "Provider charge request failed"). No answer, 5xx, 429, 409, 401/403 and Stripe's `idempotency_error` are a `*payment.ProviderError` (before: `Status: false`, nil error). A charge returning one may have happened: retry with the same reference. `PaymentService`'s charge leg stops trying the owner's other cards after one.
+- **Idempotency:** Stripe's Charge sends `Idempotency-Key: <reference>:<card>`; Paystack's Charge reads the transaction of a reference Paystack calls a duplicate and answers with its outcome.
+- **Card checks:** `payment.CardChecker` (`InitCheck`, `VerifyCheck`) and `payment.Refunder` (`Refund`). Stripe uses Checkout in setup mode (nothing charged); its Verify reads setup-mode sessions through their SetupIntent. Paystack charges and refunds (`POST /refund`).
+- **Webhooks:** `providers.VerifyStripeSignature`, `VerifyPaystackSignature`, `SignStripe`, `SignPaystack`.
+- **Fakes:** `providers.NewFake(name)`.
+- **Configuration:** `STR_BASE_URL` (default `https://api.stripe.com`).
+- `NewWalletServiceForTest` optionally takes the transactions entity.
+
+---
+
 ## identity v0.0.27 — keys belong to their holder; strict RBAC; account changes; host hooks
 
 Security fixes (Origine S6 I-2, I-3). **Breaking** for consoles that let every member manage the workspace's keys or let workspace owners edit RBAC.

@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -166,7 +168,8 @@ func stripeCard(pm map[string]any, email, customerID, currency string) (capitalp
 }
 
 // Charge mirrors TS — creates a confirmed off-session PaymentIntent for the
-// stored customer + payment method. A decline (Stripe's 402 card_error, or a
+// stored customer + payment method, under an Idempotency-Key (chargeKey), so
+// a retry with the same reference and card charges once. A decline (Stripe's 402 card_error, or a
 // PaymentIntent left needing a payment method) comes back as Status false with
 // Stripe's message and decline_code; no answer comes back as an error.
 func (s *Stripe) Charge(provider *capitalprovider.Provider, userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
@@ -191,7 +194,7 @@ func (s *Stripe) Charge(provider *capitalprovider.Provider, userID, clientID, wo
 	form.Set("metadata[clientId]", clientID)
 	form.Set("metadata[workspaceId]", workspaceID)
 	form.Set("metadata[reference]", reference)
-	resp, refused, err := s.do("charge", "POST", "/v1/payment_intents", form)
+	resp, refused, err := s.do("charge", "POST", "/v1/payment_intents", form, chargeKey(reference, deref(provider.Token)))
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +245,24 @@ func (s *Stripe) findOrCreateCustomer(email, firstName, lastName, userID, client
 	return id, nil
 }
 
+// chargeKey is a charge's Idempotency-Key: the reference and the card. Stripe
+// answers a request that repeats a key (a retry after a lost answer) with the
+// first request's result instead of charging again, for 24 hours. The card is
+// part of the key because PaymentService tries the owner's next card under
+// the same reference after a decline, and Stripe keeps the decline as that
+// key's result. Empty without a reference: no key.
+func chargeKey(reference, card string) string {
+	if reference == "" {
+		return ""
+	}
+	key := reference + ":" + card
+	if len(key) > 255 { // Stripe's limit
+		sum := sha256.Sum256([]byte(key))
+		key = hex.EncodeToString(sum[:])
+	}
+	return key
+}
+
 // stripeError is the error object of Stripe's error responses (and a
 // PaymentIntent's last_payment_error).
 type stripeError struct {
@@ -278,7 +299,7 @@ func (r *refusal) response(prefix string) *capitalpayment.ProviderResponse {
 // invalid_request_error) settle the call and come back as a refusal; no answer,
 // and every other error status (401, 403, 409, 429, 5xx, idempotency_error),
 // come back as a *ProviderError.
-func (s *Stripe) do(op, method, path string, form url.Values) (map[string]any, *refusal, error) {
+func (s *Stripe) do(op, method, path string, form url.Values, idempotencyKey ...string) (map[string]any, *refusal, error) {
 	var body io.Reader
 	if form != nil && method != "GET" {
 		body = strings.NewReader(form.Encode())
@@ -290,6 +311,9 @@ func (s *Stripe) do(op, method, path string, form url.Values) (map[string]any, *
 	req.SetBasicAuth(s.apiKey, "")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if len(idempotencyKey) > 0 && idempotencyKey[0] != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey[0])
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {

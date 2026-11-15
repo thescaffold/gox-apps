@@ -8,6 +8,7 @@ package providers
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -112,7 +113,9 @@ func (p *Paystack) Verify(userID, clientID, workspaceID, reference string, amoun
 }
 
 // Charge mirrors TS — POST /transaction/charge_authorization with the saved
-// authorization_code, returns paid status. A failed charge comes back as
+// authorization_code, returns paid status. Paystack refuses a reference it has
+// seen, so a retry after a lost answer charges once; Charge then reads what
+// became of the first attempt and answers with that. A failed charge comes back as
 // Status false with Paystack's gateway_response; no answer as an error.
 func (p *Paystack) Charge(provider *capitalprovider.Provider, userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
 	if provider == nil {
@@ -130,12 +133,45 @@ func (p *Paystack) Charge(provider *capitalprovider.Provider, userID, clientID, 
 		return nil, err
 	}
 	if refused != nil {
+		if duplicateReference(refused.Message) {
+			// A retry of a charge Paystack already took (its answer was lost):
+			// Paystack refuses the reference again, so read what became of it.
+			return p.outcomeOf(reference, amount)
+		}
 		return refused.response(""), nil
 	}
 	data, _ := resp["data"].(map[string]any)
 	if data == nil {
 		msg, _ := resp["message"].(string)
 		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: orStr(msg, "Unable to charge provider"), Code: capitalpayment.CodeDeclined}, nil
+	}
+	return paystackOutcome(data, reference, amount), nil
+}
+
+// duplicateReference: Paystack's refusal of a reference it has seen
+// ("Duplicate Transaction Reference").
+func duplicateReference(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "duplicate") && strings.Contains(m, "reference")
+}
+
+// outcomeOf is what became of the transaction of reference.
+func (p *Paystack) outcomeOf(reference string, amount float64) (*capitalpayment.ProviderResponse, error) {
+	resp, refused, err := p.do("charge", "GET", "/transaction/verify/"+url.PathEscape(reference), nil)
+	if err != nil {
+		return nil, err
+	}
+	if refused != nil {
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: refused.StatusCode, Code: refused.Code,
+			Message: "the reference was used before, and its transaction could not be read: " + refused.Message}
+	}
+	data, _ := resp["data"].(map[string]any)
+	if data == nil {
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: http.StatusOK, Message: "the reference was used before, and its transaction could not be read"}
+	}
+	if got, _ := data["amount"].(float64); int64(got) != int64(math.Round(amount)) {
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: http.StatusOK,
+			Message: fmt.Sprintf("the reference was used before for another amount (%d, not %d)", int64(got), int64(math.Round(amount)))}
 	}
 	return paystackOutcome(data, reference, amount), nil
 }

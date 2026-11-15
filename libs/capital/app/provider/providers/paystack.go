@@ -50,6 +50,67 @@ func (p *Paystack) Init(firstName, lastName, email, userID, clientID, workspaceI
 	return map[string]any{"reference": utils.Reference("PSK", 36)}, nil
 }
 
+// InitCheck opens a card check. Paystack saves a card only with a charge, so
+// the browser charges amount (Paystack's smallest charge in currency) and
+// VerifyCheck refunds it.
+func (p *Paystack) InitCheck(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
+	return map[string]any{"reference": utils.Reference("PSK", 36), "check": capitalpayment.CheckRefund}, nil
+}
+
+// VerifyCheck verifies the card check of reference as Verify does, then
+// refunds what it took. When the refund fails the card is still saved
+// (Status true) with Code CodeRefundFailed: call Refund again.
+func (p *Paystack) VerifyCheck(userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	resp, err := p.Verify(userID, clientID, workspaceID, reference, amount, currency)
+	if err != nil || resp == nil || !resp.Status {
+		return resp, err
+	}
+	refund, err := p.Refund(reference, 0, currency)
+	switch {
+	case err != nil:
+		resp.Code, resp.Message = capitalpayment.CodeRefundFailed, "Card verified; refunding the check failed: "+err.Error()
+	case refund == nil || !refund.Status:
+		msg := "no answer"
+		if refund != nil {
+			msg = refund.Message
+		}
+		resp.Code, resp.Message = capitalpayment.CodeRefundFailed, "Card verified; refunding the check failed: "+msg
+	default:
+		resp.Message = "Card verified; the check is refunded"
+	}
+	return resp, nil
+}
+
+// Refund — POST /refund {transaction} — gives back the transaction of
+// reference: amount of it, or all of it when amount is 0. Paystack queues
+// refunds; Status true means it accepted one, or had already reversed the
+// transaction in full.
+func (p *Paystack) Refund(reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	body := map[string]any{"transaction": reference}
+	if amount > 0 {
+		body["amount"] = int64(math.Round(amount))
+		if currency != "" {
+			body["currency"] = currency
+		}
+	}
+	resp, refused, err := p.do("refund", "POST", "/refund", body)
+	if err != nil {
+		return nil, err
+	}
+	if refused != nil {
+		if strings.Contains(strings.ToLower(refused.Message), "fully reversed") {
+			return &capitalpayment.ProviderResponse{Status: true, Title: "Refund", Message: refused.Message,
+				Data: map[string]any{"reference": reference, "status": "processed"}}, nil
+		}
+		return refused.response("Refund failed: "), nil
+	}
+	msg, _ := resp["message"].(string)
+	data, _ := resp["data"].(map[string]any)
+	status, _ := data["status"].(string)
+	return &capitalpayment.ProviderResponse{Status: true, Title: "Refund", Message: orStr(msg, "Refund queued"),
+		Data: map[string]any{"reference": reference, "status": status}}, nil
+}
+
 // Verify mirrors TS — calls GET /transaction/verify/:reference, validates the
 // authorization is reusable, and returns the card-link payload on success.
 func (p *Paystack) Verify(userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {

@@ -78,11 +78,46 @@ func (s *Stripe) Init(firstName, lastName, email, userID, clientID, workspaceID 
 	return map[string]any{"reference": id, "secret": secret}, nil
 }
 
+// InitCheck opens a card check that charges nothing: Stripe Checkout in setup
+// mode saves the card on the customer for off-session charges. Verify (and
+// VerifyCheck) finish it. amount is not used.
+func (s *Stripe) InitCheck(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
+	customerID, err := s.findOrCreateCustomer(email, firstName, lastName, userID, clientID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	form := url.Values{}
+	form.Set("customer", customerID)
+	form.Set("mode", "setup")
+	form.Set("ui_mode", "custom")
+	form.Set("currency", strings.ToLower(currency))
+	form.Set("payment_method_types[0]", "card")
+	form.Set("setup_intent_data[description]", strings.TrimSpace(strings.ToLower(fmt.Sprintf("%s %s card check", s.groupName, s.appName))))
+	for k, v := range map[string]string{"userId": userID, "clientId": clientID, "workspaceId": workspaceID} {
+		form.Set("metadata["+k+"]", v)
+		form.Set("setup_intent_data[metadata]["+k+"]", v)
+	}
+	resp, err := s.must("init", "POST", "/v1/checkout/sessions", form)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := resp["id"].(string)
+	secret, _ := resp["client_secret"].(string)
+	return map[string]any{"reference": id, "secret": secret, "check": capitalpayment.CheckSetup}, nil
+}
+
+// VerifyCheck finishes a card check: Verify reads setup-mode sessions, and a
+// setup-mode check took nothing, so there is nothing to give back.
+func (s *Stripe) VerifyCheck(userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	return s.Verify(userID, clientID, workspaceID, reference, amount, currency)
+}
+
 // Verify mirrors TS — retrieves the checkout session, validates status +
 // payment_status + amount, then lists the customer's payment methods so
-// each card surfaces as a Provider row.
+// each card surfaces as a Provider row. A setup-mode session (InitCheck) is
+// verified by its SetupIntent instead, and answers with the card it saved.
 func (s *Stripe) Verify(userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
-	session, refused, err := s.do("verify", "GET", "/v1/checkout/sessions/"+url.PathEscape(reference), nil)
+	session, refused, err := s.do("verify", "GET", "/v1/checkout/sessions/"+url.PathEscape(reference)+"?expand%5B%5D=setup_intent.payment_method", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +134,9 @@ func (s *Stripe) Verify(userID, clientID, workspaceID, reference string, amount 
 	id, _ := session["id"].(string)
 	if id != reference {
 		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Charge verification failed. Invalid transaction reference"}, nil
+	}
+	if mode, _ := session["mode"].(string); mode == "setup" {
+		return s.verifySetup(session)
 	}
 	paymentStatus, _ := session["payment_status"].(string)
 	if status != "complete" || paymentStatus != "paid" {
@@ -137,6 +175,78 @@ func (s *Stripe) Verify(userID, clientID, workspaceID, reference string, amount 
 		Status: true, Title: "Payment", Message: "Payment successfully verified",
 		Data: cards,
 	}, nil
+}
+
+// verifySetup reads a completed setup-mode session: its SetupIntent must have
+// succeeded, and its payment method is the saved card.
+func (s *Stripe) verifySetup(session map[string]any) (*capitalpayment.ProviderResponse, error) {
+	fail := func(msg, code string) (*capitalpayment.ProviderResponse, error) {
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Card", Message: msg, Code: code}, nil
+	}
+	if status, _ := session["status"].(string); status != "complete" {
+		return fail("Card check incomplete, complete it or try again", status)
+	}
+	si, _ := session["setup_intent"].(map[string]any)
+	if si == nil {
+		id := stripeID(session["setup_intent"])
+		if id == "" {
+			return fail("The card check saved no card", "")
+		}
+		var err error
+		if si, err = s.must("verify", "GET", "/v1/setup_intents/"+url.PathEscape(id)+"?expand%5B%5D=payment_method", nil); err != nil {
+			return nil, err
+		}
+	}
+	if status, _ := si["status"].(string); status != "succeeded" {
+		msg, code := "The card was not confirmed", status
+		if last, _ := si["last_setup_error"].(map[string]any); last != nil {
+			e := stripeErrorOf(last)
+			msg, code = orStr(e.Message, msg), orStr(e.DeclineCode, orStr(e.Code, code))
+		}
+		return fail(msg, code)
+	}
+	pm, _ := si["payment_method"].(map[string]any)
+	if pm == nil {
+		id := stripeID(si["payment_method"])
+		if id == "" {
+			return fail("The card check saved no card", "")
+		}
+		var err error
+		if pm, err = s.must("verify", "GET", "/v1/payment_methods/"+url.PathEscape(id), nil); err != nil {
+			return nil, err
+		}
+	}
+	customerID := orStr(stripeID(session["customer"]), orStr(stripeID(si["customer"]), stripeID(pm["customer"])))
+	details, _ := session["customer_details"].(map[string]any)
+	email, _ := details["email"].(string)
+	if email == "" {
+		email, _ = session["customer_email"].(string)
+	}
+	if email == "" {
+		billing, _ := pm["billing_details"].(map[string]any)
+		email, _ = billing["email"].(string)
+	}
+	currency, _ := session["currency"].(string)
+	card, ok := stripeCard(pm, email, customerID, currency)
+	if !ok {
+		return fail("The saved payment method is not a card", "")
+	}
+	return &capitalpayment.ProviderResponse{
+		Status: true, Title: "Card", Message: "Card successfully verified",
+		Data: []capitalpayment.CardLinkData{card},
+	}, nil
+}
+
+// stripeID is the id of an object Stripe sent either expanded or as its id.
+func stripeID(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case map[string]any:
+		id, _ := x["id"].(string)
+		return id
+	}
+	return ""
 }
 
 // stripeCard is a card payment method (pm_…) as a card-link row.

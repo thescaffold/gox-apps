@@ -73,3 +73,35 @@ func IsProviderError(err error) (*ProviderError, bool) {
 	}
 	return nil, false
 }
+
+// How a card check keeps no money, as InitCheck reports it under "check".
+const (
+	// CheckSetup: the provider saves the card without charging it (Stripe Checkout in setup
+	// mode). The browser shows no amount.
+	CheckSetup = "setup"
+	// CheckRefund: the provider has to take an amount to save the card (Paystack); the browser
+	// charges the amount the host gives it, and VerifyCheck refunds it.
+	CheckRefund = "refund"
+)
+
+// CardChecker is a Provider that saves a card for later charges and keeps no money: a card
+// check. Init and Verify stay as they were (Init with an amount takes that amount).
+type CardChecker interface {
+	Provider
+	// InitCheck opens a card check, as Init opens a payment. Its answer has "reference" (and
+	// Stripe's "secret") as Init's, and "check": CheckSetup or CheckRefund. amount is what a
+	// CheckRefund provider takes and gives back; a CheckSetup provider ignores it.
+	InitCheck(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error)
+	// VerifyCheck finishes the card check of reference as Verify does (the same answers, the
+	// saved card in Data), and gives back what the check took. When the card was saved but the
+	// refund failed, Status stays true and Code is CodeRefundFailed: call Refund again.
+	VerifyCheck(userID, clientID, workspaceID, reference string, amount float64, currency string) (*ProviderResponse, error)
+}
+
+// Refunder is a Provider that gives back a payment.
+type Refunder interface {
+	// Refund refunds the transaction of reference: amount of it (the provider's smallest unit),
+	// or all of it when amount is 0. Status true means the provider accepted the refund (it may
+	// still be processing) or had already made it.
+	Refund(reference string, amount float64, currency string) (*ProviderResponse, error)
+}

@@ -55,3 +55,29 @@ func TestStripeBaseURL(t *testing.T) {
 		t.Fatalf("checkout session form %v", r.Form())
 	}
 }
+
+// A payment-mode session (Init) is verified as before: paid, at least the amount, and the
+// customer's cards listed.
+func TestStripeVerifiesAPaidSession(t *testing.T) {
+	stripeAPI(t, func(w http.ResponseWriter, r *http.Request, _ string) bool {
+		switch {
+		case r.URL.Path == "/v1/checkout/sessions/cs_test_1":
+			fmt.Fprint(w, `{"id":"cs_test_1","mode":"payment","status":"complete","payment_status":"paid","amount_total":50,"currency":"usd","customer_details":{"email":"o@example.test"},"setup_intent":null}`)
+		case r.Method == "GET" && r.URL.Path == "/v1/customers":
+			fmt.Fprint(w, `{"data":[{"id":"cus_1"}]}`)
+		case r.URL.Path == "/v1/customers/cus_1/payment_methods":
+			fmt.Fprint(w, `{"data":[{"id":"pm_1","card":{"fingerprint":"fp_1","brand":"visa","last4":"4242","country":"US","exp_month":12,"exp_year":2030}}]}`)
+		default:
+			return false
+		}
+		return true
+	})
+	s := providers.NewStripe()
+	resp, err := s.Verify("u-1", "c-1", "w-1", "cs_test_1", 50, "usd")
+	if err != nil || !resp.Status {
+		t.Fatalf("%+v, %v", resp, err)
+	}
+	if resp, err := s.Verify("u-1", "c-1", "w-1", "cs_test_1", 100, "usd"); err != nil || resp.Status {
+		t.Fatalf("less than the amount verified: %+v, %v", resp, err)
+	}
+}

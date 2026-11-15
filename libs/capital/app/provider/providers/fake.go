@@ -19,16 +19,17 @@ import (
 //	"+unreachable"  the provider does not answer (a *payment.ProviderError)
 //
 // A card check (InitCheck, VerifyCheck) charges nothing, as Stripe's setup mode; Refund accepts
-// any reference.
+// any reference. InitCheckFor keeps the customer the host passes, or makes a new one, as Stripe's.
 type Fake struct {
-	name string
-	mu   sync.Mutex
-	refs map[string]string // reference → email
+	name      string
+	mu        sync.Mutex
+	refs      map[string]string // reference → email
+	customers map[string]string // reference → customer (InitCheckFor)
 }
 
 // NewFake is a Fake registered under name (stripe, paystack, …).
 func NewFake(name string) *Fake {
-	return &Fake{name: name, refs: map[string]string{}}
+	return &Fake{name: name, refs: map[string]string{}, customers: map[string]string{}}
 }
 
 func (f *Fake) Name() string { return f.name }
@@ -52,9 +53,15 @@ func (f *Fake) Verify(_, _, workspaceID, reference string, _ float64, cur string
 	if f.name == "paystack" {
 		country = "NG"
 	}
+	f.mu.Lock()
+	customer := f.customers[reference]
+	f.mu.Unlock()
+	if customer == "" {
+		customer = "fake_cus_" + workspaceID
+	}
 	return &capitalpayment.ProviderResponse{Status: true, Title: "Payment", Message: "Payment successfully verified", Data: capitalpayment.CardLinkData{
 		Type: "card", Signature: "fake-card-" + workspaceID, Email: email, Token: "fake_tok_" + reference, Country: country,
-		Meta: map[string]any{"first6": "visa", "last4": "4242", "expiry": "12/2030", "customerId": "fake_cus_" + workspaceID, "currency": cur},
+		Meta: map[string]any{"first6": "visa", "last4": "4242", "expiry": "12/2030", "customerId": customer, "currency": cur},
 	}}, nil
 }
 
@@ -81,6 +88,22 @@ func (f *Fake) InitCheck(firstName, lastName, email, userID, clientID, workspace
 	return out, err
 }
 
+// InitCheckFor opens a card check on customer, or on a new customer when it is "".
+func (f *Fake) InitCheckFor(customer, firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
+	out, err := f.InitCheck(firstName, lastName, email, userID, clientID, workspaceID, amount, currency)
+	if err != nil {
+		return nil, err
+	}
+	if customer == "" {
+		customer = "fake_cus_" + uuid.NewString()
+	}
+	f.mu.Lock()
+	f.customers[out["reference"].(string)] = customer
+	f.mu.Unlock()
+	out["customer"] = customer
+	return out, nil
+}
+
 // VerifyCheck is Verify: the check took nothing.
 func (f *Fake) VerifyCheck(userID, clientID, workspaceID, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
 	return f.Verify(userID, clientID, workspaceID, reference, amount, currency)
@@ -92,6 +115,6 @@ func (f *Fake) Refund(reference string, _ float64, _ string) (*capitalpayment.Pr
 }
 
 var (
-	_ capitalpayment.CardChecker = (*Fake)(nil)
-	_ capitalpayment.Refunder    = (*Fake)(nil)
+	_ capitalpayment.CustomerCardChecker = (*Fake)(nil)
+	_ capitalpayment.Refunder            = (*Fake)(nil)
 )

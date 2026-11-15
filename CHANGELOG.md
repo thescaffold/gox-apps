@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## capital v0.2.0 — one Stripe customer per workspace
+
+- **Card checks on the workspace's customer:** `payment.CustomerCardChecker` adds `InitCheckFor(customer, …)` to a `CardChecker`. Stripe opens the setup-mode check on the customer the host passes; with `""`, or a customer Stripe answers `resource_missing` for, it creates a customer for the workspace (metadata `workspaceId`) instead of finding one by billing email. The answer carries `"customer"`. Before, two workspaces with one billing email shared one Stripe customer and its saved cards. `InitCheck` is unchanged.
+- **Fakes:** `Fake` implements `InitCheckFor`; its Verify returns the check's customer.
+
+---
+
 ## capital v0.1.0 — declines apart from no answer; card checks without a charge; idempotent charges; webhook helpers; fakes
 
 **Breaking** for hosts that read a nil error from Stripe's or Paystack's Verify or Charge as "the provider answered". Hosts that only look at `Status` keep working, but must now handle an error too.

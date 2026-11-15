@@ -80,12 +80,36 @@ func (s *Stripe) Init(firstName, lastName, email, userID, clientID, workspaceID 
 
 // InitCheck opens a card check that charges nothing: Stripe Checkout in setup
 // mode saves the card on the customer for off-session charges. Verify (and
-// VerifyCheck) finish it. amount is not used.
+// VerifyCheck) finish it. amount is not used. The customer is found by email
+// (or created); InitCheckFor keeps one customer per workspace instead.
 func (s *Stripe) InitCheck(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
 	customerID, err := s.findOrCreateCustomer(email, firstName, lastName, userID, clientID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
+	return s.checkSession(customerID, userID, clientID, workspaceID, currency)
+}
+
+// InitCheckFor is InitCheck on the customer the host keeps for the workspace.
+// With customer "", or one Stripe no longer has (deleted in the dashboard), it
+// creates a customer for the workspace; it never looks one up by email, so two
+// workspaces with one billing email never share a customer or its cards.
+func (s *Stripe) InitCheckFor(customer, firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
+	if customer != "" {
+		out, err := s.checkSession(customer, userID, clientID, workspaceID, currency)
+		if pe, ok := capitalpayment.IsProviderError(err); !ok || pe.Code != "resource_missing" {
+			return out, err
+		}
+	}
+	created, err := s.createCustomer(email, firstName, lastName, userID, clientID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return s.checkSession(created, userID, clientID, workspaceID, currency)
+}
+
+// checkSession opens a setup-mode Checkout session for customerID.
+func (s *Stripe) checkSession(customerID, userID, clientID, workspaceID, currency string) (map[string]any, error) {
 	form := url.Values{}
 	form.Set("customer", customerID)
 	form.Set("mode", "setup")
@@ -103,7 +127,7 @@ func (s *Stripe) InitCheck(firstName, lastName, email, userID, clientID, workspa
 	}
 	id, _ := resp["id"].(string)
 	secret, _ := resp["client_secret"].(string)
-	return map[string]any{"reference": id, "secret": secret, "check": capitalpayment.CheckSetup}, nil
+	return map[string]any{"reference": id, "secret": secret, "check": capitalpayment.CheckSetup, "customer": customerID}, nil
 }
 
 // VerifyCheck finishes a card check: Verify reads setup-mode sessions, and a
@@ -341,6 +365,11 @@ func (s *Stripe) findOrCreateCustomer(email, firstName, lastName, userID, client
 		id, _ := c["id"].(string)
 		return id, nil
 	}
+	return s.createCustomer(email, firstName, lastName, userID, clientID, workspaceID)
+}
+
+// createCustomer creates a Stripe customer, with the workspace in its metadata.
+func (s *Stripe) createCustomer(email, firstName, lastName, userID, clientID, workspaceID string) (string, error) {
 	form := url.Values{}
 	form.Set("name", strings.TrimSpace(firstName+" "+lastName))
 	form.Set("email", email)
@@ -352,6 +381,9 @@ func (s *Stripe) findOrCreateCustomer(email, firstName, lastName, userID, client
 		return "", err
 	}
 	id, _ := created["id"].(string)
+	if id == "" {
+		return "", &capitalpayment.ProviderError{Provider: "stripe", Op: "init", StatusCode: http.StatusOK, Message: "no customer id in Stripe's answer"}
+	}
 	return id, nil
 }
 
@@ -471,6 +503,8 @@ func (s *Stripe) must(op, method, path string, form url.Values) (map[string]any,
 	}
 	return out, nil
 }
+
+var _ capitalpayment.CustomerCardChecker = (*Stripe)(nil)
 
 func orStr(s, or string) string {
 	if s == "" {

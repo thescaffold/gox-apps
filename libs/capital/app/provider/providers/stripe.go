@@ -18,15 +18,22 @@ import (
 // Uses Stripe's REST API directly (no SDK dependency) — endpoints accept
 // form-encoded bodies and respond with JSON.
 type Stripe struct {
+	baseURL   string
 	apiKey    string
 	groupName string
 	appName   string
 	client    *http.Client
 }
 
-// NewStripe reads STR_SECRET_KEY / GROUP_NAME / APP_NAME from env.
+// NewStripe reads STR_BASE_URL / STR_SECRET_KEY / GROUP_NAME / APP_NAME from env.
+// STR_BASE_URL defaults to https://api.stripe.com; tests point it at a stand-in.
 func NewStripe() *Stripe {
+	base := strings.TrimRight(os.Getenv("STR_BASE_URL"), "/")
+	if base == "" {
+		base = "https://api.stripe.com"
+	}
 	return &Stripe{
+		baseURL:   base,
 		apiKey:    os.Getenv("STR_SECRET_KEY"),
 		groupName: os.Getenv("GROUP_NAME"),
 		appName:   os.Getenv("APP_NAME"),
@@ -213,7 +220,7 @@ func (s *Stripe) doForm(method, path string, form url.Values) (map[string]any, e
 	if form != nil && method != "GET" {
 		body = strings.NewReader(form.Encode())
 	}
-	req, err := http.NewRequest(method, "https://api.stripe.com"+path, body)
+	req, err := http.NewRequest(method, s.baseURL+path, body)
 	if err != nil {
 		return nil, err
 	}

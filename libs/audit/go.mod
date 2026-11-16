@@ -2,7 +2,7 @@ module github.com/thescaffold/gox-apps/libs/audit
 
 go 1.25.3
 
-require github.com/awesome-goose/goose v0.0.34
+require github.com/awesome-goose/goose v0.0.36
 
 require (
 	github.com/google/uuid v1.6.0

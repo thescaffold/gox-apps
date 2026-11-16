@@ -98,6 +98,18 @@ type CardChecker interface {
 	VerifyCheck(userID, clientID, workspaceID, reference string, amount float64, currency string) (*ProviderResponse, error)
 }
 
+// CustomerCardChecker is a CardChecker that keeps one provider customer per workspace instead of
+// one per email. InitCheck finds the provider's customer by the billing email, so two workspaces
+// with one billing email share a customer (and its saved cards). A host that stores the customer
+// id the first check answers with, and passes it to every later check, keeps them apart.
+type CustomerCardChecker interface {
+	CardChecker
+	// InitCheckFor is InitCheck for the provider's customer id customer. With customer "", or a
+	// customer the provider no longer has, it creates a customer for the workspace (never looked
+	// up by email). The answer's "customer" names the customer the check saves the card on.
+	InitCheckFor(customer, firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error)
+}
+
 // Refunder is a Provider that gives back a payment.
 type Refunder interface {
 	// Refund refunds the transaction of reference: amount of it (the provider's smallest unit),

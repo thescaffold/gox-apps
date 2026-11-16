@@ -68,6 +68,8 @@ Flutterwave still answers every failure as `Status: false` with a nil error.
 
 **Card checks** (`payment.CardChecker`): save a card for later charges and keep no money. `InitCheck` opens one and says how under `"check"`: `setup` (Stripe Checkout in setup mode, nothing charged) or `refund` (Paystack, which saves a card only with a charge: the browser charges the host's amount and `VerifyCheck` refunds it). `VerifyCheck` answers as `Verify`, with the saved card in `Data`. If a Paystack refund fails the card is still saved, with `Code: "refund_failed"`; call `Refund` (`payment.Refunder`) again.
 
+**One customer per workspace** (`payment.CustomerCardChecker`, Stripe and the Fake): `InitCheck` finds the Stripe customer by billing email, so two workspaces with one email share a customer and its cards. `InitCheckFor(customer, …)` takes the customer id the host keeps for the workspace; with `""` (or a customer Stripe no longer has) it creates one for the workspace and never looks one up by email. The answer's `"customer"` names it: store it and pass it to the next check.
+
 **Webhooks:** `providers.VerifyStripeSignature(header, body, secret, tolerance)` (the `Stripe-Signature` header, the endpoint's whsec_ secret) and `providers.VerifyPaystackSignature(header, body, secret)` (`X-Paystack-Signature`, the secret key) check a webhook's raw body. `SignStripe` and `SignPaystack` make the headers for tests.
 
 **Fakes:** `providers.NewFake(name)` is an in-memory provider for development and tests: no keys, nothing charged. A card email containing `+decline` is declined; `+unreachable` gives a `ProviderError`.

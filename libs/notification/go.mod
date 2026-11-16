@@ -2,7 +2,7 @@ module github.com/thescaffold/gox-apps/libs/notification
 
 go 1.25.3
 
-require github.com/awesome-goose/goose v0.0.34
+require github.com/awesome-goose/goose v0.0.36
 
 require github.com/thescaffold/gox-apps/libs/queue v0.0.8
 

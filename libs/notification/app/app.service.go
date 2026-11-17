@@ -248,6 +248,23 @@ func (s *AppService) persist(p map[string]any) (*log.Log, error) {
 			l.Channels = b
 		}
 	}
+	// The fields the caller marks secret, kept out of the stored row (D-130).
+	switch v := p["secret"].(type) {
+	case []string:
+		l.Secret = append(l.Secret, v...)
+	case []any:
+		for _, x := range v {
+			if s, ok := x.(string); ok && s != "" {
+				l.Secret = append(l.Secret, s)
+			}
+		}
+	case string:
+		for _, s := range strings.Split(v, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				l.Secret = append(l.Secret, s)
+			}
+		}
+	}
 	data := p["data"]
 	// A top-level link (where the in-app message opens) travels in data.link,
 	// which templates and the web channel read.

@@ -32,6 +32,9 @@ type CreateLogDto struct {
 	TemplateId  *string         `json:"templateId,omitempty"`
 	RuleId      *string         `json:"ruleId,omitempty"`
 	Passcode    *string         `json:"passcode,omitempty"`
+	// Secret names data fields to keep out of the stored log (D-130), besides
+	// those whose names say so.
+	Secret []string `json:"secret,omitempty"`
 }
 
 type UpdateLogDto struct {

@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/awesome-goose/goose/modules/sql"
 	"github.com/thescaffold/gox-apps/libs/notification/app/log"
@@ -68,9 +70,31 @@ func (s *AppService) Deliver(p map[string]any) error {
 		if after.Status != nil {
 			got = *after.Status
 		}
+		if why := channelErrors(after.Message); why != "" {
+			return fmt.Errorf("notification: %s was %s: %s", ref, got, why)
+		}
 		return fmt.Errorf("notification: %s was %s", ref, got)
 	}
 	return nil
+}
+
+// channelErrors joins the errors Send recorded per channel ("email: smtp auth
+// (...): ..."), or "" when there are none.
+func channelErrors(results json.RawMessage) string {
+	var rs []struct {
+		Channel string `json:"channel"`
+		Error   string `json:"error"`
+	}
+	if json.Unmarshal(results, &rs) != nil {
+		return ""
+	}
+	var out []string
+	for _, r := range rs {
+		if r.Error != "" {
+			out = append(out, r.Channel+": "+r.Error)
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 // statusSuccess is the Log status ProviderService.Send records when every

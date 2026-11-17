@@ -120,8 +120,9 @@ func (c *LogController) OnRegister() {
 					RetryLimit: 3,
 					RetryDelay: 60 * 1000,
 				}
+				// The job names the row; the worker reads it (the data stays out of
+				// the queue's tables, D-130).
 				_, _ = c.queue.Push("queue/apps/notification", "message", map[string]any{
-					"log":       row,
 					"key":       row.Key,
 					"reference": ref,
 				}, cfg)

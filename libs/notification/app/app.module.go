@@ -18,6 +18,8 @@ var Migrations = []sql.Migration{
 	&migrations.CreateNotificationMessages{},
 	&migrations.CreateNotificationLogs{},
 	&migrations.AddLinkToNotificationMessages{},
+	&migrations.AddSealedToNotificationLogs{},
+	&migrations.ScrubNotificationSecrets{},
 }
 
 type AppModule struct{}

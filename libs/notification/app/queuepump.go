@@ -29,8 +29,9 @@ func (p *queuePump) PushLog(queueName, jobName string, log *notificationlog.Log,
 		RetryLimit: retryLimit,
 		RetryDelay: retryDelaySecs * 1000, // seconds → ms (goose convention)
 	}
+	// The job names the Log row; the worker reads it. Its data stays out of
+	// the queue's tables (D-130).
 	_, err := p.queue.Push(queueName, jobName, map[string]any{
-		"log":       log,
 		"key":       log.Key,
 		"reference": log.Reference,
 	}, cfg)

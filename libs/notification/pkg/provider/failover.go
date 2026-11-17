@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -127,21 +128,41 @@ func resetCircuits() {
 // sendWithFailover tries each listed provider in order. When every circuit is
 // open it still tries the first one rather than dropping the message.
 func sendWithFailover(channel, list string, send func(name string) bool) bool {
+	_, err := sendWithFailoverErr(channel, list, func(name string) error {
+		if send(name) {
+			return nil
+		}
+		return errRefused(name)
+	})
+	return err == nil
+}
+
+// sendWithFailoverErr is sendWithFailover that names the provider that took
+// the message (or was tried last) and says why the last attempt failed.
+func sendWithFailoverErr(channel, list string, send func(name string) error) (string, error) {
 	names := splitProviders(list)
+	if len(names) == 0 {
+		return "", fmt.Errorf("no %s provider is set", channel)
+	}
 	attempted := false
+	last, lastErr := "", error(nil)
 	for _, name := range names {
 		if circuitOpen(channel, name) {
 			continue
 		}
 		attempted = true
-		ok := send(name)
-		recordResult(channel, name, ok)
-		if ok {
-			return true
+		err := send(name)
+		recordResult(channel, name, err == nil)
+		if err == nil {
+			return name, nil
 		}
+		last, lastErr = name, err
 	}
-	if !attempted && len(names) > 0 {
-		return send(names[0])
+	if !attempted {
+		return names[0], send(names[0])
 	}
-	return false
+	return last, lastErr
 }
+
+// errRefused is the error of a provider that reports only success or failure.
+func errRefused(name string) error { return fmt.Errorf("%s did not accept the message", name) }

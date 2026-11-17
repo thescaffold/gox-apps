@@ -29,5 +29,6 @@ func (m *ProviderModule) Declarations() []any {
 		&CloudflareProvider{},
 		&TermiiProvider{},
 		&AfricastalkingProvider{},
+		&SMTPProvider{},
 	}
 }

@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 
@@ -22,6 +24,7 @@ type ProviderService struct {
 	cloudflare     *CloudflareProvider                  `inject:""`
 	termii         *TermiiProvider                      `inject:""`
 	africastalking *AfricastalkingProvider              `inject:""`
+	smtp           *SMTPProvider                        `inject:""`
 
 	// Identity is an optional context enricher. When set, every template render
 	// receives {user, address, preference, organization, now} alongside the raw
@@ -57,12 +60,23 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 		return
 	}
 
-	var data map[string]any
-	if log.Data != nil {
-		_ = json.Unmarshal(log.Data, &data)
+	// data is what the message is sent with, codes and links included (the
+	// sealed original); public is what may be stored or shown (D-130): the
+	// in-app message is rendered from it.
+	full, openErr := log.Opened()
+	var data, public map[string]any
+	if full != nil {
+		_ = json.Unmarshal(full, &data)
 	}
 	if data == nil {
 		data = map[string]any{}
+	}
+	publicRaw := log.Public()
+	if publicRaw != nil {
+		_ = json.Unmarshal(publicRaw, &public)
+	}
+	if public == nil {
+		public = map[string]any{}
 	}
 
 	to := ""
@@ -93,6 +107,7 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 	// plus a `now` block of formatted timestamps. Falls back to raw data when no
 	// IdentityFetcher is wired or the lookup returns nil.
 	enrichRenderContext(data, s.Identity, log, to)
+	enrichRenderContext(public, s.Identity, log, to)
 
 	var results []map[string]any
 	for _, channel := range channels {
@@ -125,34 +140,45 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 
 		provider := resolveProvider(channel)
 
-		rendered, err := mustache.Render(templateValue, data)
-		if err != nil {
-			rendered = templateValue
+		render := func(d map[string]any) string {
+			out, err := mustache.Render(templateValue, d)
+			if err != nil {
+				return templateValue
+			}
+			return out
 		}
 
-		msg := EmailMessage{
-			To:      to,
-			Subject: log.Subject,
-			HTML:    rendered,
-		}
-
-		var ok bool
+		result := map[string]any{"channel": channel}
+		var used string
+		var sendErr error
 		switch channel {
-		case "email":
-			ok = s.emailProvider(provider, msg)
-		case "sms":
-			ok = s.smsProvider(provider, SMSMessage{
-				To:      to,
-				Subject: log.Subject,
-				Text:    rendered,
-			})
+		case "email", "sms":
+			if openErr != nil {
+				// sending the redacted placeholders would mail a broken code
+				sendErr = openErr
+				break
+			}
+			rendered := render(data)
+			if channel == "email" {
+				used, sendErr = s.emailProviderErr(provider, EmailMessage{To: to, Subject: log.Subject, HTML: rendered})
+			} else {
+				used, sendErr = s.smsProviderErr(provider, SMSMessage{To: to, Subject: log.Subject, Text: rendered})
+			}
 		case "web":
-			ok = s.saveWebMessage(log, to, rendered)
+			if !s.saveWebMessage(log, to, render(public), publicRaw) {
+				sendErr = errors.New("the in-app message could not be saved")
+			}
 		case "mobile":
-			ok = false
+			sendErr = errors.New("the mobile channel is not implemented")
 		}
-
-		results = append(results, map[string]any{"channel": channel, "status": ok})
+		result["status"] = sendErr == nil
+		if used != "" {
+			result["provider"] = used
+		}
+		if sendErr != nil {
+			result["error"] = sendErr.Error()
+		}
+		results = append(results, result)
 	}
 
 	resultJSON, _ := json.Marshal(results)
@@ -170,6 +196,12 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 	updated := &notificationlog.Log{Status: &status, Message: resultJSON}
 	if tmpl != nil {
 		updated.TemplateId = &tmpl.Id
+	}
+	if allOk && log.Sealed != nil && *log.Sealed != "" {
+		// delivered: the sealed codes and links are not needed again
+		empty := ""
+		updated.Sealed = &empty
+		log.Sealed = &empty
 	}
 	_, _ = s.logEntity.Update(updated, `"id" = ?`, log.Id)
 }
@@ -198,23 +230,38 @@ func resolveProvider(channel string) string {
 // emailProvider sends through the configured provider(s); a comma-separated
 // list is tried in order with a circuit breaker per provider.
 func (s *ProviderService) emailProvider(providerList string, msg EmailMessage) bool {
-	return sendWithFailover("email", providerList, func(name string) bool { return s.emailOne(name, msg) })
+	_, err := s.emailProviderErr(providerList, msg)
+	return err == nil
 }
 
-func (s *ProviderService) emailOne(name string, msg EmailMessage) bool {
-	if f, ok := customEmailFor(name); ok {
-		return f(msg)
+// emailProviderErr is emailProvider that names the provider used and says why
+// the message did not go.
+func (s *ProviderService) emailProviderErr(providerList string, msg EmailMessage) (string, error) {
+	return sendWithFailoverErr("email", providerList, func(name string) error { return s.emailOne(name, msg) })
+}
+
+func (s *ProviderService) emailOne(name string, msg EmailMessage) error {
+	ok := false
+	if f, found := customEmailFor(name); found {
+		ok = f(msg)
+	} else {
+		switch name {
+		case "smtp":
+			return s.smtp.Send(context.Background(), msg)
+		case "capture":
+			ok = capture(Captured{Channel: "email", To: msg.To, Subject: msg.Subject, Text: msg.Text, HTML: msg.HTML})
+		case "zoho":
+			ok = s.zoho.Email(msg)
+		case "cloudflare":
+			ok = s.cloudflare.Email(msg)
+		default:
+			ok = s.mailgun.Email(msg)
+		}
 	}
-	switch name {
-	case "capture":
-		return capture(Captured{Channel: "email", To: msg.To, Subject: msg.Subject, Text: msg.Text, HTML: msg.HTML})
-	case "zoho":
-		return s.zoho.Email(msg)
-	case "cloudflare":
-		return s.cloudflare.Email(msg)
-	default:
-		return s.mailgun.Email(msg)
+	if !ok {
+		return errRefused(name)
 	}
+	return nil
 }
 
 // smsProvider routes the sms channel to the configured provider(s), mirroring
@@ -222,7 +269,17 @@ func (s *ProviderService) emailOne(name string, msg EmailMessage) bool {
 // implement sms, so any other name yields false (as mailgun/zoho do in TS);
 // with a list, the next provider is tried.
 func (s *ProviderService) smsProvider(providerList string, msg SMSMessage) bool {
-	return sendWithFailover("sms", providerList, func(name string) bool { return s.smsOne(name, msg) })
+	_, err := s.smsProviderErr(providerList, msg)
+	return err == nil
+}
+
+func (s *ProviderService) smsProviderErr(providerList string, msg SMSMessage) (string, error) {
+	return sendWithFailoverErr("sms", providerList, func(name string) error {
+		if s.smsOne(name, msg) {
+			return nil
+		}
+		return errRefused(name)
+	})
 }
 
 func (s *ProviderService) smsOne(name string, msg SMSMessage) bool {
@@ -242,8 +299,9 @@ func (s *ProviderService) smsOne(name string, msg SMSMessage) bool {
 }
 
 // saveWebMessage leaves the in-app message: the rendered web template as its
-// body (message, a JSON string) and data.link as its link.
-func (s *ProviderService) saveWebMessage(log *notificationlog.Log, to, rendered string) bool {
+// body (message, a JSON string) and data.link as its link. It is stored, so it
+// gets the public (redacted) data only.
+func (s *ProviderService) saveWebMessage(log *notificationlog.Log, to, rendered string, public json.RawMessage) bool {
 	// A retry of the same notification must not show the person a second copy.
 	if prior, err := s.messageEntity.First(`"reference" = ? AND "user_id" = ?`, log.Reference, derefStr(log.UserId)); err == nil && prior != nil {
 		return true
@@ -269,15 +327,15 @@ func (s *ProviderService) saveWebMessage(log *notificationlog.Log, to, rendered 
 	// TS web() persists the Message with reference = log.reference (not a freshly
 	// minted to-key-timestamp) and data = log.data.
 	m.Reference = &log.Reference
-	m.Data = log.Data
+	m.Data = public
 	if rendered != "" {
 		if b, err := json.Marshal(rendered); err == nil {
 			m.Message = b
 		}
 	}
-	if len(log.Data) > 0 {
+	if len(public) > 0 {
 		var d map[string]any
-		if json.Unmarshal(log.Data, &d) == nil {
+		if json.Unmarshal(public, &d) == nil {
 			if l, ok := d["link"].(string); ok && l != "" {
 				m.Link = &l
 			}

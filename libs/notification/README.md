@@ -4,7 +4,7 @@ Go/Goose microservice for multi-channel notification delivery.
 
 ## Overview
 
-`notification` stores notification templates, rules, messages, and delivery logs. The `pkg/provider` sub-package implements actual delivery via Mailgun (email), Zoho Mail (email), in-app web messages, and stub SMS/mobile channels. Templates are rendered with Mustache before dispatch.
+`notification` stores notification templates, rules, messages, and delivery logs. The `pkg/provider` sub-package implements actual delivery via any SMTP server, Mailgun, Zoho Mail and Cloudflare (email), in-app web messages, and stub SMS/mobile channels. Templates are rendered with Mustache before dispatch.
 
 ## Endpoints
 
@@ -28,21 +28,61 @@ Go/Goose microservice for multi-channel notification delivery.
 1. Looks up the Template by `log.Key` + `log.Group`
 2. Resolves notification rules for the user
 3. Renders the template body with Mustache using `log.Data`
-4. Dispatches to enabled channels: email (Mailgun/Zoho), web (Message record), SMS/mobile (stub)
-5. Updates the Log record with delivery status
+4. Dispatches to enabled channels: email (SMTP/Mailgun/Zoho/Cloudflare), web (Message record), SMS/mobile (stub)
+5. Updates the Log record with delivery status: per channel, the provider that took it and the error when one failed
 
 ## Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GROUP_NAME` | — | Templates are looked up by (`key`, `group` = this value) |
-| `NOTIFICATION_DEFAULT_PROVIDER` | `mailgun` | `mailgun`, `zoho` or `cloudflare` for email; `termii` or `africastalking` for SMS. `NOTIFICATION_EMAIL_DEFAULT_PROVIDER` / `NOTIFICATION_SMS_DEFAULT_PROVIDER` override it per channel |
+| `NOTIFICATION_DEFAULT_PROVIDER` | `mailgun` | `smtp`, `mailgun`, `zoho` or `cloudflare` for email; `termii` or `africastalking` for SMS. `NOTIFICATION_EMAIL_DEFAULT_PROVIDER` / `NOTIFICATION_SMS_DEFAULT_PROVIDER` override it per channel |
 | `MAILGUN_BASE_URL` | — | e.g. `https://api.mailgun.net` |
 | `MAILGUN_DOMAIN` | — | Mailgun sending domain |
 | `MAILGUN_TOKEN` | — | Mailgun private API key |
 | `MAILGUN_FROM` | — | Sender address |
 | `ZOHO_BASE_URL`, `ZOHO_TOKEN`, `ZOHO_FROM_EMAIL`, `ZOHO_FROM_NAME` | — | Zoho Mail |
 | `CLOUDFLARE_BASE_URL`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_FROM_EMAIL`, `CLOUDFLARE_FROM_NAME` | — | Cloudflare Email Service |
+| `NOTIFICATION_SMTP_*` | — | The SMTP provider; see below |
+| `NOTIFICATION_SEAL_KEY` | `HMAC_KEY` | The key that seals a message's codes and links until it is delivered; the same on every process |
+
+## SMTP
+
+`NOTIFICATION_EMAIL_DEFAULT_PROVIDER=smtp` sends through any SMTP server (standard library only):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NOTIFICATION_SMTP_HOST` | — | The server (required) |
+| `NOTIFICATION_SMTP_PORT` | 587, 465 or 25 | By TLS mode |
+| `NOTIFICATION_SMTP_TLS` | `starttls` (`implicit` on port 465) | `starttls`: STARTTLS is required, never opportunistic. `implicit`: TLS from the first byte. `none`: plain text, only for a local relay |
+| `NOTIFICATION_SMTP_CA_FILE` | — | PEM certificates trusted besides the system's |
+| `NOTIFICATION_SMTP_AUTH` | `plain` with a username, else `none` | `plain` or `login`, over TLS only (refused with `TLS=none`), or `none` |
+| `NOTIFICATION_SMTP_USERNAME`, `NOTIFICATION_SMTP_PASSWORD` | — | The sign-in |
+| `NOTIFICATION_SMTP_FROM_EMAIL`, `NOTIFICATION_SMTP_FROM_NAME` | — | The sender (the address is required) |
+| `NOTIFICATION_SMTP_HELO_NAME` | this host's name | The EHLO name |
+| `NOTIFICATION_SMTP_CONNECT_TIMEOUT_SECS`, `NOTIFICATION_SMTP_SEND_TIMEOUT_SECS` | 10, 30 | Connecting, TLS and sign-in; handing over one message |
+
+Each message has `From` (address and name), `To`, `Subject`, `Date`, `Message-ID`, and a text and an HTML part (`multipart/alternative`; a template that gives HTML only gets a text part made from it). Errors name the step that failed (`settings`, `dns`, `connect`, `tls`, `ehlo`, `auth`, `sender`, `recipient`, `message`) and never carry the password. `provider.CheckSMTP(ctx, cfg)` connects, says EHLO, starts TLS and signs in, then quits without sending: a host's health check.
+
+The integration test runs against Mailpit with STARTTLS and a sign-in required:
+
+```sh
+docker create --name mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 \
+  -e MP_SMTP_TLS_CERT=/certs/cert.pem -e MP_SMTP_TLS_KEY=/certs/key.pem -e MP_SMTP_REQUIRE_STARTTLS=true \
+  -e MP_SMTP_AUTH="relay@example.test:Mailpit-Pa55" axllent/mailpit:v1.21.8
+docker cp ./certs/. mailpit:/certs/ && docker start mailpit   # a certificate for 127.0.0.1
+NOTIFICATION_SMTP_TEST_ADDR=127.0.0.1:1025 NOTIFICATION_SMTP_TEST_API=http://127.0.0.1:8025 \
+  NOTIFICATION_SMTP_TEST_CA_FILE=./certs/cert.pem NOTIFICATION_SMTP_TEST_USERNAME=relay@example.test \
+  NOTIFICATION_SMTP_TEST_PASSWORD=Mailpit-Pa55 go test -run Mailpit ./pkg/provider/
+```
+
+## Codes and tokens stay out of storage
+
+A log's data is redacted before it is written (`Log.BeforeCreate`, so every insert path): one-time codes, tokens and the links that carry them never reach `NotificationLogs`, the in-app `NotificationMessages` (rendered from the redacted data), or the queue's jobs (which carry only the log's reference). What support needs stays: the template, the recipient (`owner`), the status, the provider, the error and the times.
+
+- **Which fields.** A field the caller marks secret — the payload's `"secret": ["pairing", "account.code"]` (a name matches at any depth; a dotted path from the root) — and, by default, any whose name says so: `code`, `otp`, `passcode`, `pin`, `token`, `password`, `secret`, `hashed`, `signature`, names ending in `token`, `secret`, `password`, `otp` (`resetToken`, `client_secret`), codes named for a purpose (`verificationCode`, `resetCode`), and sign-in links (`magicLink`, `resetUrl`, `ackUrl`). Any URL in the data, under any name, loses its token-like path segments (20 or more characters with a digit or mixed case; UUIDs stay) and its secret query values.
+- **Until delivery.** The original data is sealed (AES-256-GCM, bound to the log's reference) in `NotificationLogs.sealed` with a key from `NOTIFICATION_SEAL_KEY`, else `HMAC_KEY`, so a worker can send what the web process stored. It is emptied once every channel delivered; a failed message keeps it for the retry. A process whose key differs records the failure rather than mailing placeholders. With neither key set, a key is made per process and a warning logged.
+- **Rows written before.** The `ScrubNotificationSecrets` migration redacts existing logs' and messages' data, takes their secrets out of the rendered text, and drops the whole-log copies from queued jobs.
 
 ## Delivering one notification and knowing the outcome
 

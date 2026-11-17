@@ -28,6 +28,6 @@ func NewService(db *gorm.DB, hmacKey string) *ProviderService {
 		templateEntity: tpl, ruleEntity: rule, logEntity: logs, messageEntity: msgs,
 		mailgun: &MailgunProvider{client: client}, zoho: &ZohoProvider{client: client},
 		cloudflare: &CloudflareProvider{client: client}, termii: &TermiiProvider{client: client},
-		africastalking: &AfricastalkingProvider{client: client},
+		africastalking: &AfricastalkingProvider{client: client}, smtp: &SMTPProvider{},
 	}
 }

@@ -89,12 +89,14 @@ func SMTPConfigFromEnv(getenv func(string) string) (SMTPConfig, error) {
 	}
 	get := func(k string) string { return strings.TrimSpace(getenv("NOTIFICATION_SMTP_" + k)) }
 	c := SMTPConfig{
-		Host:      get("HOST"),
-		TLS:       strings.ToLower(get("TLS")),
-		CAFile:    get("CA_FILE"),
-		Auth:      strings.ToLower(get("AUTH")),
-		Username:  get("USERNAME"),
-		Password:  getenv("NOTIFICATION_SMTP_PASSWORD"), // a password may start or end with a space
+		Host:     get("HOST"),
+		TLS:      strings.ToLower(get("TLS")),
+		CAFile:   get("CA_FILE"),
+		Auth:     strings.ToLower(get("AUTH")),
+		Username: get("USERNAME"),
+		// a password may start or end with a space, but not with the line break a Secret made
+		// from a file often keeps
+		Password:  strings.TrimRight(getenv("NOTIFICATION_SMTP_PASSWORD"), "\r\n"),
 		FromEmail: get("FROM_EMAIL"),
 		FromName:  get("FROM_NAME"),
 		HeloName:  get("HELO_NAME"),

@@ -237,8 +237,11 @@ func TestCheckSMTPStopsBeforeSending(t *testing.T) {
 func TestSMTPConfigFromEnvDefaults(t *testing.T) {
 	c, err := SMTPConfigFromEnv(env(map[string]string{
 		"NOTIFICATION_SMTP_HOST": "smtp.example.test", "NOTIFICATION_SMTP_FROM_EMAIL": "no-reply@example.test",
-		"NOTIFICATION_SMTP_USERNAME": "u", "NOTIFICATION_SMTP_PASSWORD": "p",
+		"NOTIFICATION_SMTP_USERNAME": "u", "NOTIFICATION_SMTP_PASSWORD": "p\n",
 	}))
+	if c.Password != "p" {
+		t.Fatalf("password %q", c.Password)
+	}
 	if err != nil || c.Port != 587 || c.TLS != SMTPStartTLS || c.Auth != SMTPAuthPlain || c.ConnectTimeout != 10*time.Second || c.SendTimeout != 30*time.Second {
 		t.Fatalf("%+v %v", c, err)
 	}

@@ -9,6 +9,7 @@ import (
 	identityroletype "github.com/thescaffold/gox-apps/libs/identity/app/roletype"
 	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/tokenstore"
 	mrand "math/rand"
@@ -152,7 +153,7 @@ func (s *AuthService) VerifyCredentials(handle, password string) (*user.User, er
 	if err != nil || u == nil {
 		return nil, errors.New("invalid credentials")
 	}
-	if u.Secret == nil || !security.Compare(password, *u.Secret) {
+	if u.Secret == nil || !secret.Compare(password, *u.Secret) {
 		return nil, errors.New("invalid credentials")
 	}
 	return u, nil
@@ -260,7 +261,7 @@ func (s *AuthService) BasicAuth(encoded, clientId string) (map[string]any, error
 	if err != nil || u == nil {
 		return nil, errors.New("invalid credentials")
 	}
-	if u.Secret == nil || !security.Compare(password, *u.Secret) {
+	if u.Secret == nil || !secret.Compare(password, *u.Secret) {
 		return nil, errors.New("invalid credentials")
 	}
 
@@ -347,7 +348,7 @@ func (s *AuthService) ValidateToken(tokenStr string) (map[string]any, error) {
 // `type` is set to "email" so identity-level dispatchers know which channel
 // to route OTPs through. Both legacy email + new ref columns are populated.
 func (s *AuthService) RegisterUser(name, email, password string) (*user.User, error) {
-	hashed, err := security.Hash(password)
+	hashed, err := secret.Hash(password)
 	if err != nil {
 		return nil, err
 	}

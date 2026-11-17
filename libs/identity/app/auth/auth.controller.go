@@ -21,7 +21,7 @@
 //     the bcrypt digest at rest (ENCRYPTION_KEY) to interoperate with an
 //     existing TS-created Users table; Origine's User table has no such
 //     legacy data to stay compatible with, so the secret column just holds
-//     the bcrypt hash directly (security.Hash/Compare, gox-packages/core).
+//     the bcrypt hash directly (pkg/secret over security.Hash/Compare).
 //   - Per-user Role *assignment* (a Role row linking a user to a RoleType).
 //     seedDefaultRoles below only ensures the global RoleType/PermissionType
 //     /Permission catalog rows exist, exactly like provider/authorize
@@ -75,6 +75,7 @@ import (
 	"github.com/thescaffold/gox-packages/libs/core/services"
 	"github.com/thescaffold/gox-packages/libs/core/services/otp"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
@@ -272,6 +273,9 @@ func (c *AuthController) Secret(dto *SecretDto) types.Output {
 		return response.BadRequest(title,
 			c.lang.Translate("apps.identity.app.post.secret.error.mismatch", nil, pref))
 	}
+	if p := secret.Problem(dto.Secret); p != "" {
+		return response.ErrorCode(title, p, 400, "secret_length")
+	}
 
 	tok, err := decodeToken(dto.Token)
 	if err != nil {
@@ -292,7 +296,7 @@ func (c *AuthController) Secret(dto *SecretDto) types.Output {
 			c.lang.Translate("apps.identity.app.post.secret.error.unknown", nil, pref))
 	}
 
-	hashed, err := security.Hash(dto.Secret)
+	hashed, err := secret.Hash(dto.Secret)
 	if err != nil {
 		return response.InternalServerError(title, err.Error())
 	}
@@ -547,6 +551,9 @@ func (c *AuthController) ResetSecretUpdate(dto *ResetSecretUpdateDto) types.Outp
 		return response.BadRequest(title,
 			c.lang.Translate("apps.identity.app.post.reset-secret.update.error.mismatch", nil, pref))
 	}
+	if p := secret.Problem(dto.NewSecret); p != "" {
+		return response.ErrorCode(title, p, 400, "secret_length")
+	}
 	tok, err := decodeToken(dto.Token)
 	if err != nil {
 		return response.BadRequest(title,
@@ -557,7 +564,7 @@ func (c *AuthController) ResetSecretUpdate(dto *ResetSecretUpdateDto) types.Outp
 			c.lang.Translate("apps.identity.app.post.reset-secret.update.error.mismatch", nil, pref))
 	}
 
-	hashed, err := security.Hash(dto.NewSecret)
+	hashed, err := secret.Hash(dto.NewSecret)
 	if err != nil {
 		return response.InternalServerError(title, err.Error())
 	}

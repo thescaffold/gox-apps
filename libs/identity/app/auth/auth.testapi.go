@@ -82,6 +82,12 @@ func (c *AuthController) SeedRegistrationForTest(id, ref, clientID string) strin
 	return o.Hashed
 }
 
+// SeedResetForTest leaves what ResetSecretInitiate and Verify leave behind for
+// the account id (handle ref) and returns the token ResetSecretUpdate takes.
+func (c *AuthController) SeedResetForTest(id, ref string) string {
+	return c.otpSvc.Initiate("email", id, ref, "reset").Hashed
+}
+
 // SigninForTest exposes the passwordless code service so a test can set its
 // magic code or clock.
 func (c *AuthController) SigninForTest() *identityotp.Service { return c.signin }

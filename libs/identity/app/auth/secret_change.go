@@ -3,16 +3,9 @@ package auth
 import (
 	"github.com/awesome-goose/goose/types"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
-	"github.com/thescaffold/gox-packages/libs/core/security"
-)
-
-// The length a password must have: the sign-up screens' rule (7 to 21
-// characters), held here too so this endpoint cannot be used around it.
-const (
-	secretMin = 7
-	secretMax = 21
 )
 
 // ChangeSecretDto carries POST /secret/change.
@@ -31,16 +24,16 @@ func (c *AuthController) ChangeSecret(dto *ChangeSecretDto) types.Output {
 	if u == nil {
 		return response.Unauthorized(title, "sign in first")
 	}
-	if u.Secret == nil || *u.Secret == "" || !security.Compare(dto.Current, *u.Secret) {
+	if u.Secret == nil || *u.Secret == "" || !secret.Compare(dto.Current, *u.Secret) {
 		return response.ErrorCode(title, "the current password is not right", 400, "secret_mismatch")
 	}
-	if n := len(dto.Secret); n < secretMin || n > secretMax {
-		return response.ErrorCode(title, "use 7 to 21 characters", 400, "secret_length")
+	if p := secret.Problem(dto.Secret); p != "" {
+		return response.ErrorCode(title, p, 400, "secret_length")
 	}
 	if dto.Secret == dto.Current {
 		return response.ErrorCode(title, "choose a password you have not used here", 400, "secret_same")
 	}
-	hashed, err := security.Hash(dto.Secret)
+	hashed, err := secret.Hash(dto.Secret)
 	if err != nil {
 		return response.InternalServerError(title, "the password could not be changed")
 	}

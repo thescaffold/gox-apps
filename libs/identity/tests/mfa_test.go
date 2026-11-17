@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -378,7 +379,7 @@ func TestChangeSecret(t *testing.T) {
 	}{
 		{"wrong password", "new-secret-1", "secret_mismatch"},
 		{testPassword, "short", "secret_length"},
-		{testPassword, "this one is far too long", "secret_length"},
+		{testPassword, strings.Repeat("x", 129), "secret_length"},
 	} {
 		out := decode(t, r.ctl.ChangeSecret(&auth.ChangeSecretDto{Ctx: ctx, Current: c.current, Secret: c.secret}))
 		if out.code != 400 || out.body["code"] != c.code {

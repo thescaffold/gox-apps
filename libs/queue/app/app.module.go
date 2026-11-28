@@ -1,6 +1,9 @@
 package app
 
 import (
+	"os"
+	"time"
+
 	goqueues "github.com/awesome-goose/goose/modules/queues"
 	"github.com/awesome-goose/goose/types"
 	queuejob "github.com/thescaffold/gox-apps/libs/queue/app/job"
@@ -18,7 +21,7 @@ func (m *AppModule) Imports() []types.Module {
 		module.New(module.CoreConfig{
 			TranslationPaths: Paths,
 		}),
-		goqueues.NewModule(nil, nil, true),
+		goqueues.NewModule(queueConfig(), nil, true),
 		&queuequeue.QueueModule{},
 		&queuejob.JobModule{},
 		&queuelog.LogModule{},
@@ -39,4 +42,32 @@ func (m *AppModule) Declarations() []any {
 		queueAppSvc = svc
 	}
 	return []any{&AppController{}, svc}
+}
+
+// queueConfig is the root queue's config. Without one the module gets a zero
+// Config, whose CleanupInterval of 0 means finished jobs and their payloads are
+// kept forever. QUEUE_CLEANUP_INTERVAL and QUEUE_RETENTION (Go durations) override
+// the defaults: an hourly sweep, seven days kept. QUEUE_CLEANUP_INTERVAL=0 turns
+// the sweep off.
+func queueConfig() *goqueues.Config {
+	c := goqueues.DefaultConfig()
+	if d, ok := envDuration("QUEUE_CLEANUP_INTERVAL"); ok {
+		c.CleanupInterval = d
+	}
+	if d, ok := envDuration("QUEUE_RETENTION"); ok && d > 0 {
+		c.RetentionPeriod = d
+	}
+	return c
+}
+
+func envDuration(key string) (time.Duration, bool) {
+	v := os.Getenv(key)
+	if v == "" {
+		return 0, false
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, false
+	}
+	return d, true
 }

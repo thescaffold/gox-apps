@@ -17,6 +17,8 @@ func (c *FileController) OnRegister() {
 	c.Hydrate(c.entity, crud.Config[File, CreateFileDto, UpdateFileDto]{
 		// Mirrors TS file.controller.ts:18 name = 'file' — lowercase.
 		Name: "file",
+		// Assets are the platform's shared files (buckets of public assets): one set, admin-only writes (AdminWrites), no tenant columns.
+		Global: true,
 		// Mirrors TS file.controller.ts:19 searchable = ['bucket','name','tags'].
 		Searchable: []string{"bucket", "name", "tags"},
 		// Mirrors TS file.controller.ts:21 unique = ({type, bucket, name}) => [{type, bucket, name}].

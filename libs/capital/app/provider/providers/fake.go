@@ -118,3 +118,17 @@ var (
 	_ capitalpayment.CustomerCardChecker = (*Fake)(nil)
 	_ capitalpayment.Refunder            = (*Fake)(nil)
 )
+
+// CalculateTax is Stripe Tax's stand-in: no tax, reverse-charged when the buyer gives a tax ID
+// (development and tests; nothing is sent anywhere).
+func (f *Fake) CalculateTax(in TaxInput) (*TaxQuote, error) {
+	q := &TaxQuote{ID: "taxcalc_fake_" + orStr(in.Reference, "line-1"), Total: in.Amount}
+	if len(in.TaxIDs) > 0 {
+		q.ReverseCharge = true
+		q.Lines = []TaxLine{{Reason: "reverse_charge"}}
+	}
+	return q, nil
+}
+
+// RecordTax is RecordTax's stand-in: nothing to record.
+func (f *Fake) RecordTax(string, string) error { return nil }

@@ -437,6 +437,12 @@ func (r *refusal) response(prefix string) *capitalpayment.ProviderResponse {
 	return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: prefix + msg, Code: r.Code}
 }
 
+// StripeAPIVersion is the Stripe API version every call names (Stripe-Version), whatever the
+// account's default: the card check's Checkout session (ui_mode custom) needs Basil or later, and an
+// account left on an older default refused it (Origine's go-live, 2026-12-07). The browser's
+// Stripe.js must be the same release (https://js.stripe.com/basil/stripe.js).
+const StripeAPIVersion = "2025-03-31.basil"
+
 // do calls Stripe. A card error (402) and a refused request (400, 404:
 // invalid_request_error) settle the call and come back as a refusal; no answer,
 // and every other error status (401, 403, 409, 429, 5xx, idempotency_error),
@@ -451,6 +457,7 @@ func (s *Stripe) do(op, method, path string, form url.Values, idempotencyKey ...
 		return nil, nil, &capitalpayment.ProviderError{Provider: "stripe", Op: op, Err: err}
 	}
 	req.SetBasicAuth(s.apiKey, "")
+	req.Header.Set("Stripe-Version", StripeAPIVersion)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}

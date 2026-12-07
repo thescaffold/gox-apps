@@ -18,7 +18,7 @@ type standIn struct {
 }
 
 type recorded struct {
-	Method, Path, Query, Auth, Idempotency, Body string
+	Method, Path, Query, Auth, Idempotency, Version, Body string
 }
 
 func (r recorded) Form() url.Values {
@@ -33,7 +33,7 @@ func newStandIn(t *testing.T, handle func(w http.ResponseWriter, r *http.Request
 		b, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
 		s.reqs = append(s.reqs, recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization"),
-			Idempotency: r.Header.Get("Idempotency-Key"), Body: string(b)})
+			Idempotency: r.Header.Get("Idempotency-Key"), Version: r.Header.Get("Stripe-Version"), Body: string(b)})
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		handle(w, r, string(b))

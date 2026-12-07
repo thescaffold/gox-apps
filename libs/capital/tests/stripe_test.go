@@ -50,6 +50,10 @@ func TestStripeBaseURL(t *testing.T) {
 		if !strings.HasPrefix(r.Auth, "Basic ") {
 			t.Fatalf("%s %s without the secret key", c.method, c.path)
 		}
+		// every call names the API version, whatever the account's default (ui_mode custom needs Basil)
+		if r.Version != providers.StripeAPIVersion {
+			t.Fatalf("%s %s with Stripe-Version %q, want %s", c.method, c.path, r.Version, providers.StripeAPIVersion)
+		}
 	}
 	if r, _ := api.last("POST", "/v1/checkout/sessions"); r.Form().Get("mode") != "payment" || r.Form().Get("customer") != "cus_1" {
 		t.Fatalf("checkout session form %v", r.Form())

@@ -512,14 +512,14 @@ func (a *Account) Check(cat *Catalog, it Item, qty int64, now time.Time) Decisio
 	}
 	d.Monthly = a.Forecast(now) + once + Cost(hourly, microHours(toEnd))
 	if d.Monthly > a.Amount {
-		if b, ok := cat.BandFor(a.Budget, d.Monthly); ok && b.Key != a.BandKey {
+		if b, ok := cat.BandFor(a.Budget, a.Currency, d.Monthly); ok && b.Key != a.BandKey {
 			d.Suggest = b.Key
 		}
 	}
 	switch {
-	case it.MinBand > 0 && a.BandAmount < it.MinBand:
+	case it.MinBand > 0 && !cat.meetsMin(a.BandKey, a.BandAmount, it.MinBand, a.Currency):
 		d.Allow, d.Reason = false, "min_band"
-		if b, ok := cat.BandFor(a.Budget, max(it.MinBand, d.Monthly)); ok {
+		if b, ok := cat.bandFor(a.Budget, a.Currency, d.Monthly, it.MinBand); ok {
 			d.Suggest = b.Key
 		}
 		return d

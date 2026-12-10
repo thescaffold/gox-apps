@@ -92,7 +92,7 @@ type Item struct {
 // PriceIn is the item's price in currency: its hand-set price, or Price in the catalogue's
 // own currency.
 func (it Item) PriceIn(currency, base string) (int64, bool) {
-	if currency == "" || strings.EqualFold(currency, base) {
+	if currency == "" || strings.EqualFold(currency, base) || it.Price == 0 {
 		return it.Price, true
 	}
 	p, ok := it.Prices[strings.ToUpper(currency)]
@@ -134,7 +134,7 @@ type Band struct {
 
 // AmountIn is the band's price in currency.
 func (b Band) AmountIn(currency, base string) (int64, bool) {
-	if currency == "" || strings.EqualFold(currency, base) {
+	if currency == "" || strings.EqualFold(currency, base) || (b.Amount == 0 && !b.Custom) {
 		return b.Amount, true
 	}
 	p, ok := b.Prices[strings.ToUpper(currency)]
@@ -187,15 +187,31 @@ func (c *Catalog) Ladder(budget string) []Band {
 	return out
 }
 
-// BandFor is the smallest offered band on budget whose amount covers monthly, or false when
-// only a custom band does (BG-10's "the $50 band covers it").
-func (c *Catalog) BandFor(budget string, monthly int64) (Band, bool) {
+// BandFor is the smallest band of budget's ladder whose price in currency ("" is the
+// catalogue's) is at least monthly, in that currency.
+func (c *Catalog) BandFor(budget, currency string, monthly int64) (Band, bool) {
+	return c.bandFor(budget, currency, monthly, 0)
+}
+
+// bandFor is BandFor for a band that also meets minBase, a MinBand in the catalogue's currency.
+func (c *Catalog) bandFor(budget, currency string, monthly, minBase int64) (Band, bool) {
 	for _, b := range c.Ladder(budget) {
-		if b.Amount >= monthly {
+		amt, ok := b.AmountIn(currency, c.Currency)
+		if ok && amt >= monthly && b.Amount >= minBase {
 			return b, true
 		}
 	}
 	return Band{}, false
+}
+
+// meetsMin says whether the band keyed key (bandAmount in the account's currency, for a band no
+// longer in the catalogue) carries an item whose MinBand is minBase, in the catalogue's
+// currency. Custom bands carry everything.
+func (c *Catalog) meetsMin(key string, bandAmount, minBase int64, currency string) bool {
+	if b, ok := c.Band(key); ok {
+		return b.Custom || b.Amount >= minBase
+	}
+	return (currency == "" || strings.EqualFold(currency, c.Currency)) && bandAmount >= minBase
 }
 
 // Validate checks the catalogue: known kinds and halts, one item per SKU at any time, fee and
@@ -243,7 +259,61 @@ func (c *Catalog) Validate() error {
 			}
 		}
 	}
+	errs = append(errs, c.priceLists()...)
 	return errors.Join(errs...)
+}
+
+// Currencies are the other currencies the catalogue is priced in (any hand-set price names
+// one), sorted.
+func (c *Catalog) Currencies() []string {
+	set := map[string]bool{}
+	add := func(m map[string]int64) {
+		for k := range m {
+			set[strings.ToUpper(k)] = true
+		}
+	}
+	for _, it := range c.Items {
+		add(it.Prices)
+	}
+	for _, b := range c.Bands {
+		add(b.Prices)
+	}
+	add(c.TrialCapPrices)
+	delete(set, strings.ToUpper(c.Currency))
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// priceLists checks that every currency the catalogue is priced in prices everything: a gap
+// would refuse a workspace's usage (ErrNoPrice) instead of charging it (Origine D-300 keeps its
+// lists whole the same way).
+func (c *Catalog) priceLists() []error {
+	var errs []error
+	for _, cur := range c.Currencies() {
+		for _, it := range c.Items {
+			if it.Kind == Licence {
+				continue
+			}
+			if _, ok := it.PriceIn(cur, c.Currency); !ok {
+				errs = append(errs, fmt.Errorf("catalog: %s: no %s price", it.SKU, cur))
+			}
+		}
+		for _, b := range c.Bands {
+			if _, ok := b.AmountIn(cur, c.Currency); !ok && !b.Custom {
+				errs = append(errs, fmt.Errorf("catalog: band %s: no %s price", b.Key, cur))
+			}
+		}
+		if c.TrialCap > 0 {
+			if _, ok := c.TrialCapPrices[cur]; !ok {
+				errs = append(errs, fmt.Errorf("catalog: no %s trial cap", cur))
+			}
+		}
+	}
+	return errs
 }
 
 func overlaps(a, b Item) bool {

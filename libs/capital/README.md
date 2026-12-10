@@ -74,6 +74,30 @@ Flutterwave still answers every failure as `Status: false` with a nil error.
 
 **Fakes:** `providers.NewFake(name)` is an in-memory provider for development and tests: no keys, nothing charged. A card email containing `+decline` is declined; `+unreachable` gives a `ProviderError`.
 
+## Budgets (`budget/`)
+
+The pricing and billing engine shared by Origine, Envelope and Octopus. The design is in Origine's `index/v3/drafts/BUDGETS.md`; the decisions are Origine D-327–D-332. The package holds the rules only, with no database and no HTTP, and returns `Event`s for the host to store and act on.
+
+- **`Catalog`:** a product's priced `Item`s, its `Band` ladders and its trial caps. Each item has a `Kind` (hourly, counted, GB-month, seat-day, flat monthly, licence) and a `Halt` (block new, pause, keep).
+  - Cost, fee and margin are internal (`json:"-"`).
+  - `Validate` refuses a price below break-even unless the item is marked `AllowLoss`.
+  - `PriceFor(cost, feeBP, marginBP)` is the formula: loaded cost ÷ (1 − fee − margin).
+- **`Account`:** one workspace's budget for one calendar month, for the band or an add-on (the Envelope Assistant).
+  - Usage draws it down through `Reserve` (seats, packs, storage on hand), `Record` (counted usage) and `Start`/`Stop`/`Accrue` (hourly items).
+  - `Check` refuses, or warns with the hours left and the band that covers it.
+  - It sends 90% and 100% alerts and a forecast alert.
+  - At 100%, a halt absorbs up to 2% of late-counted usage; continue charges overage in steps of 25% of the band, up to 2× the band.
+  - A trial's budget is capped, and so are its groups of items.
+  - `Upgrade` takes effect now; `Close` totals the month; `Renew` opens the next one.
+- **`Subscription`:** a workspace's lifecycle.
+  - A 14-day trial without a card, with reminders 3 days and 1 day before its end.
+  - No card at the end: a halt, then deletion 14 days later.
+  - A failed renewal charge: 7 days of grace, a halt, then deletion 7 days later.
+  - Notices 3 days and 1 day before deletion; `AddCard` and `Paid` resume.
+- **Money and quantities** are int64 micro-units (`Micro`, `Dollars`, `Units`), so sub-cent prices and fractional hours stay exact.
+
+Still to come: storage for accounts, subscriptions and the ledger in capital's tables; the Goose module and its routes (staff-only catalogue CRUD); and a client package for products.
+
 ## Development
 
 ```bash

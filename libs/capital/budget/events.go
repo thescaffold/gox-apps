@@ -1,0 +1,45 @@
+package budget
+
+import "time"
+
+// Event types the engine returns for the host to store, publish and act on. The host's
+// handlers do the product's part: send mail, scale apps to zero, delete data (§6).
+const (
+	// EvThreshold: spending crossed an alert threshold (BG-8); Data "thresholdBP", "spent".
+	EvThreshold = "budget.threshold.crossed"
+	// EvForecast: at this pace the budget runs out before the month ends; Data "forecast".
+	EvForecast = "budget.forecast.over"
+	// EvHalted: the budget halted (BG-9); Data "reason": budget, overage_cap or group, and
+	// "group" for a group.
+	EvHalted = "budget.halted"
+	// EvResumed: a halted budget runs again (renewal, upgrade).
+	EvResumed = "budget.resumed"
+	// EvOverageStep: overage crossed a step and that step is to be charged now (BG-31);
+	// Data "amount", "step".
+	EvOverageStep = "budget.overage.step"
+
+	// EvTrialReminder: the trial ends soon, add a card (BG-11); Data "daysLeft".
+	EvTrialReminder = "budget.trial.reminder"
+	// EvTrialConverted: a card was added; the host charges the rest of the month (Prorate).
+	EvTrialConverted = "budget.trial.converted"
+	// EvGraceStarted: a renewal charge failed; retries run until Data "graceEnds" (BG-17).
+	EvGraceStarted = "budget.grace.started"
+	// EvSubscriptionHalted: the account is ending; Data "cause", "deleteAt" (BG-18).
+	EvSubscriptionHalted = "budget.subscription.halted"
+	// EvSubscriptionResumed: paid or carded again before deletion.
+	EvSubscriptionResumed = "budget.subscription.resumed"
+	// EvDeleting: a notice before deletion; Data "deleteAt", "daysLeft".
+	EvDeleting = "budget.deleting"
+	// EvDeleted: the host deletes the workspace's data now (its OnDelete handlers).
+	EvDeleted = "budget.deleted"
+)
+
+// Event is something the host must record and act on.
+type Event struct {
+	Type      string         `json:"type"`
+	Workspace string         `json:"workspace"`
+	Product   string         `json:"product"`
+	Budget    string         `json:"budget,omitempty"`
+	At        time.Time      `json:"at"`
+	Data      map[string]any `json:"data,omitempty"`
+}

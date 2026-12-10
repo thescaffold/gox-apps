@@ -112,6 +112,12 @@ The pricing and billing engine shared by Origine, Envelope and Octopus. The desi
 - **Charging:** the host charges cards on `budget.charge.due`. Its reasons are renewal, upgrade, conversion, addon, overage and overage_close, and each carries an idempotency key.
 - **Tests:** they need `CAPITAL_TEST_DB_URL`.
 
+**Catalogue files.** A product writes its catalogue as JSON and loads it with `budget.ParseCatalog`: amounts are decimal strings in dollars (`"0.006"`, `"17"`), an hourly item's amounts are per month of 730 hours, costs, fees and margins sit beside prices, and unknown fields are refused. `Validate` also requires a price in every currency the catalogue names (NGN for every item and band once one has it). To check a file and print it for review, with each item's break-even and the margin it really earns:
+
+```bash
+go run github.com/thescaffold/gox-apps/libs/capital/budget/cmd/catalog catalog.json
+```
+
 **`budget.Meter`** is what a product's services call: `Record`, `Reserve`, `Release`, `Start`, `Stop` and `Check`. The engine implements it in the process that holds capital's database; **`budget/client`** implements it over capital's internal routes, signed with `HMAC_KEY`, for every other service. Its errors match the engine's by code (`errors.Is(err, client.ErrCardRequired)`).
 
 **`app/budgets`** (`BudgetModule`, in `AppModule`) serves the engine:

@@ -252,7 +252,7 @@ func TestControllerFlow(t *testing.T) {
 	status("record without a workspace", c.Record(&UsageDto{SKU: "minute", Qty: budget.Units(1)}), http.StatusBadRequest)
 	status("record", c.Record(&UsageDto{Workspace: "ws-c", SKU: "minute", Qty: budget.Units(100), Key: "k1"}), 200)
 	status("record again", c.Record(&UsageDto{Workspace: "ws-c", SKU: "minute", Qty: budget.Units(100), Key: "k1"}), 200)
-	status("record an hourly item", c.Record(&UsageDto{Workspace: "ws-c", SKU: "db-xs", Qty: budget.Units(1)}), http.StatusBadRequest)
+	status("record hours of an hourly item", c.Record(&UsageDto{Workspace: "ws-c", SKU: "db-xs", Qty: budget.Units(2), Key: "h1"}), 200)
 	status("record an unknown item", c.Record(&UsageDto{Workspace: "ws-c", SKU: "zzz", Qty: budget.Units(1)}), http.StatusBadRequest)
 	status("start", c.Start(&UsageDto{Workspace: "ws-c", Entity: "db-1", SKU: "db-xs", Qty: budget.Units(1)}), 200)
 

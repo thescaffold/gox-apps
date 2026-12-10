@@ -278,8 +278,11 @@ func (a *Account) Record(cat *Catalog, it Item, qty int64, now time.Time) ([]Eve
 	switch it.Kind {
 	case GBMonth, SeatDay, FlatMonthly:
 		cost = Prorate(cost, now)
-	case Hourly, Licence:
-		return nil, fmt.Errorf("%w: %s (%s) is not recorded; use Start and Stop", ErrInvalid, it.SKU, it.Kind)
+	case Hourly:
+		// hours already run, reported by the host (qty in micro-hours): Origine's reporters count
+		// instance hours per size every few minutes; Start and Stop are the other way
+	case Licence:
+		return nil, fmt.Errorf("%w: %s (%s) is charged by its licence terms, not recorded", ErrInvalid, it.SKU, it.Kind)
 	}
 	a.charge(it, cost)
 	return a.evaluate(now), nil

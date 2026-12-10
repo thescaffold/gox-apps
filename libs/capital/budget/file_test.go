@@ -1,8 +1,10 @@
 package budget
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const sample = `{
@@ -126,5 +128,30 @@ func TestNairaBandsAndMinBand(t *testing.T) {
 	a250, _ := Open(cat, "ws2", b250, "NGN", PolicyHalt, false, dec1)
 	if d := a250.Check(cat, item(t, cat, "support-pack"), Units(1), dec1); !d.Allow {
 		t.Fatalf("support pack on o-250 in naira: %+v", d)
+	}
+}
+
+// Origine reports instance hours as amounts (BUDGETS.md §8): 730 hours of db-xs is its month,
+// and a free band's included hours are used first.
+func TestRecordedHours(t *testing.T) {
+	cat := origine()
+	a := mustOpen(t, cat, "o-25", PolicyHalt, false, dec1)
+	if _, err := a.Record(cat, item(t, cat, "db-xs"), Units(730), dec1.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Spent(); got < Dollars(16.99) || got > Dollars(17.01) {
+		t.Fatalf("730 hours of db-xs = %d", got)
+	}
+	free := mustOpen(t, cat, "o-free", PolicyHalt, false, dec1)
+	free.Included["db-xs"] = Units(730)
+	if _, err := free.Record(cat, item(t, cat, "db-xs"), Units(700), dec1); err != nil || free.Spent() != 0 {
+		t.Fatalf("included hours: spent %d, %v", free.Spent(), err)
+	}
+	if _, err := free.Record(cat, item(t, cat, "db-xs"), Units(40), dec1); err != nil || free.Spent() == 0 {
+		t.Fatalf("hours past the included ones cost nothing: %v", err)
+	}
+	lic := Item{SKU: "licence", Kind: Licence, Halt: Keep, Price: Dollars(240)}
+	if _, err := a.Record(cat, lic, Units(1), dec1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a licence was recorded: %v", err)
 	}
 }

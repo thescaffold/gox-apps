@@ -136,6 +136,18 @@ The host, before it boots:
 - **`budgets.SetPublisher(p)`** (optional) sends events into the host's bus in their transaction.
 - **`budgets.Engine(db)`** gives the host the same engine for the jobs that are its to schedule: `Tick` every few minutes (or a cron job on `/budget/internal/tick`) and `Relay` when it set no publisher.
 
+**`budget/collect`** charges what the engine says is due (`budget.charge.due`) to the workspace's saved card, through capital's providers, and tells the engine the outcome:
+- **Queueing:** `Enqueue` is an `engine.Publisher`. With `budgets.SetCollector(c)`, charges are queued in the engine's own transaction. Without a collector, use `Relay(ctx, n, c.Handler(ctx))`.
+- **Charging:** `Run(ctx, n)` charges what is due; several runners can run at once.
+- **Outcomes:**
+  - A paid charge resumes a workspace in grace, once nothing it owes is still declined.
+  - A decline starts the grace. It is tried again 1, 3, 5 and 7 days later, then every 2 days until the workspace is deleted, when the charge becomes void.
+  - No answer, or a pending charge, is asked again later under the same reference, so the card is charged once.
+- **Cards:** `Cards` finds the workspace's card. `AccountCards` uses capital's saved cards; Origine supplies its own.
+- **Events:** `budget.charge.paid`, `budget.charge.declined` and `budget.charge.void`, for the product's emails.
+- **Routes:** `GET /budget/charges` (caller) and `POST /budget/internal/collect` (a cron job, every minute or so). The internal card hook also makes unpaid charges due again.
+- **Tax:** none is added. Stripe Tax stays off (D-284).
+
 Errors come back with stable codes: `card_required` (402), `no_subscription` (404), `subscribed` (409), `state` (409), `deleted` (410), `invalid` (400), `not_configured` (503).
 
 ## Development

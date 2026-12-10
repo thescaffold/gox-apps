@@ -1,0 +1,395 @@
+// Package collect charges what the budget engine says is due (budget.charge.due) to the
+// workspace's saved card, through capital's payment providers (Stripe, Paystack), and reports
+// the outcome back to the engine: a paid charge resumes a workspace in grace (Paid), a declined
+// one starts the grace (RenewalFailed, BG-17).
+//
+//	c := collect.New(db, eng, collect.AccountCards{DB: db}, "envelope", stripe, paystack)
+//	budgets.SetPublisher(c.Enqueue)        // charges are queued in the engine's own transaction
+//	… every minute: c.Run(ctx, 50)          // charge what is due
+//	… after a new card: c.Retry(ctx, ws)    // try the unpaid charges again now
+//
+// Every charge has one provider reference, made from the event's key, for all its attempts: a
+// retry after no answer charges once (Stripe's Idempotency-Key, Paystack's duplicate reference).
+//
+// Declined charges are tried again 1, 3, 5 and 7 days after the first decline, then every 2 days
+// until the engine deletes the workspace (7 days after the grace ends); then the charge is void.
+// No tax is added here: Stripe Tax stays off (D-284) until a product turns it on.
+package collect
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/thescaffold/gox-apps/libs/capital/app/payment"
+	capitalprovider "github.com/thescaffold/gox-apps/libs/capital/app/provider"
+	"github.com/thescaffold/gox-apps/libs/capital/budget"
+	"github.com/thescaffold/gox-apps/libs/capital/budget/engine"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// States of a charge.
+const (
+	StateDue      = "due"      // not tried yet, or tried with no answer
+	StatePending  = "pending"  // the provider has not settled it; asked again later
+	StateDeclined = "declined" // refused; tried again on the schedule
+	StatePaid     = "paid"
+	StateVoid     = "void" // the workspace was deleted, or the charge was for nothing to collect
+)
+
+// ErrNoCard: the workspace has no card to charge.
+var ErrNoCard = errors.New("collect: no card")
+
+// Cards finds the card to charge for a workspace: capital's saved card row, as the providers'
+// Charge takes it. ErrNoCard when there is none.
+type Cards interface {
+	Card(ctx context.Context, ws string) (*capitalprovider.Provider, error)
+}
+
+// Charge is one budget.charge.due and what became of it. Amount is in micro-units.
+type Charge struct {
+	ID          int64      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	Key         string     `gorm:"column:key" json:"key"`
+	Reference   string     `gorm:"column:reference" json:"reference"`
+	WorkspaceID string     `gorm:"column:workspace_id" json:"workspace"`
+	Product     string     `gorm:"column:product" json:"product"`
+	Budget      string     `gorm:"column:budget" json:"budget,omitempty"`
+	Reason      string     `gorm:"column:reason" json:"reason"`
+	BandKey     string     `gorm:"column:band_key" json:"band,omitempty"`
+	Amount      int64      `gorm:"column:amount" json:"amount"`
+	Currency    string     `gorm:"column:currency" json:"currency"`
+	State       string     `gorm:"column:state" json:"state"`
+	Attempts    int        `gorm:"column:attempts" json:"attempts"`
+	Declines    int        `gorm:"column:declines" json:"declines"`
+	NextAt      *time.Time `gorm:"column:next_at" json:"nextAt,omitempty"`
+	Provider    string     `gorm:"column:provider" json:"provider,omitempty"`
+	Code        string     `gorm:"column:code" json:"code,omitempty"`
+	Message     string     `gorm:"column:message" json:"message,omitempty"`
+	CreatedAt   time.Time  `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt   time.Time  `gorm:"column:updated_at" json:"updatedAt"`
+	PaidAt      *time.Time `gorm:"column:paid_at" json:"paidAt,omitempty"`
+}
+
+func (Charge) TableName() string { return "CapitalBudgetCharges" }
+
+// Collector charges budget charges.
+type Collector struct {
+	db        *gorm.DB
+	eng       *engine.Engine
+	cards     Cards
+	providers map[string]payment.Provider
+	client    string
+	now       func() time.Time
+
+	// Retries are the gaps between tries after each decline: 1, 2, 2, 2 days (so 1, 3, 5 and 7
+	// days after the first), then the last gap again until the workspace is deleted.
+	Retries []time.Duration
+	// Unknown is how long to wait after no answer that settles a charge; Pending after the
+	// provider said it has not settled it; Lease how long a claimed charge is kept from other
+	// runners.
+	Unknown, Pending, Lease time.Duration
+}
+
+// New is a collector on db (capital's database) charging through providers (by Name()), for the
+// client name the providers' Charge takes.
+func New(db *gorm.DB, eng *engine.Engine, cards Cards, client string, providers ...payment.Provider) *Collector {
+	c := &Collector{db: db, eng: eng, cards: cards, client: client, providers: map[string]payment.Provider{}, now: time.Now,
+		Retries: []time.Duration{24 * time.Hour, 48 * time.Hour, 48 * time.Hour, 48 * time.Hour},
+		Unknown: 15 * time.Minute, Pending: time.Hour, Lease: 10 * time.Minute}
+	for _, p := range providers {
+		if p != nil {
+			c.providers[p.Name()] = p
+		}
+	}
+	return c
+}
+
+// WithClock sets the collector's clock (tests).
+func (c *Collector) WithClock(now func() time.Time) *Collector { c.now = now; return c }
+
+// Reference is the provider reference for a charge key: the same for every attempt.
+func Reference(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "bud_" + hex.EncodeToString(sum[:14])
+}
+
+// Enqueue queues a budget.charge.due event as a charge (others are ignored); a repeated key is
+// ignored. Its signature is engine.Publisher's, so the charge is queued in the transaction that
+// made it; with engine.Relay, pass c.Handler(ctx).
+func (c *Collector) Enqueue(tx *gorm.DB, ev budget.Event) error {
+	if ev.Type != budget.EvChargeDue {
+		return nil
+	}
+	key, _ := ev.Data["key"].(string)
+	if key == "" {
+		return fmt.Errorf("collect: %s for %s/%s has no key", ev.Type, ev.Workspace, ev.Product)
+	}
+	amount, ok := toInt64(ev.Data["amount"])
+	if !ok {
+		return fmt.Errorf("collect: %s %s: amount is %T", ev.Type, key, ev.Data["amount"])
+	}
+	cur, _ := ev.Data["currency"].(string)
+	reason, _ := ev.Data["reason"].(string)
+	band, _ := ev.Data["band"].(string)
+	at := ev.At.UTC()
+	if at.IsZero() {
+		at = c.now().UTC()
+	}
+	ch := Charge{Key: key, Reference: Reference(key), WorkspaceID: ev.Workspace, Product: ev.Product, Budget: ev.Budget,
+		Reason: reason, BandKey: band, Amount: amount, Currency: strings.ToUpper(cur), State: StateDue, NextAt: &at,
+		CreatedAt: at, UpdatedAt: at}
+	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoNothing: true}).Create(&ch).Error
+}
+
+// Handler is Enqueue for engine.Relay.
+func (c *Collector) Handler(ctx context.Context) func(budget.Event) error {
+	return func(ev budget.Event) error { return c.Enqueue(c.db.WithContext(ctx), ev) }
+}
+
+func toInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), n == float64(int64(n))
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	}
+	return 0, false
+}
+
+// Result counts what a Run did.
+type Result struct {
+	Paid, Declined, Pending, Unknown, Void int
+}
+
+// Run tries up to limit charges that are due now, oldest first. Several runners may run at once:
+// each charge is claimed for Lease before it is tried.
+func (c *Collector) Run(ctx context.Context, limit int) (Result, error) {
+	var res Result
+	if limit <= 0 {
+		limit = 50
+	}
+	now := c.now().UTC()
+	var claimed []Charge
+	err := c.db.WithContext(ctx).Raw(`UPDATE "CapitalBudgetCharges" SET "next_at" = ?, "updated_at" = ?
+		WHERE "id" IN (SELECT "id" FROM "CapitalBudgetCharges"
+			WHERE "state" IN ('due', 'declined', 'pending') AND "next_at" <= ?
+			ORDER BY "next_at", "id" LIMIT ? FOR UPDATE SKIP LOCKED)
+		RETURNING *`, now.Add(c.Lease), now, now, limit).Scan(&claimed).Error
+	if err != nil {
+		return res, err
+	}
+	var errs []error
+	for i := range claimed {
+		outcome, err := c.attempt(ctx, &claimed[i], now)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("charge %d (%s): %w", claimed[i].ID, claimed[i].Key, err))
+		}
+		switch outcome {
+		case StatePaid:
+			res.Paid++
+		case StateDeclined:
+			res.Declined++
+		case StatePending:
+			res.Pending++
+		case StateVoid:
+			res.Void++
+		default:
+			res.Unknown++
+		}
+	}
+	return res, errors.Join(errs...)
+}
+
+// attempt tries one claimed charge and saves what happened. It returns the new state (StateDue
+// for no answer).
+func (c *Collector) attempt(ctx context.Context, ch *Charge, now time.Time) (string, error) {
+	if ch.Amount <= 0 {
+		return c.settle(ctx, ch, now, StatePaid, "", "nothing to charge", "")
+	}
+	if _, err := c.eng.Get(ctx, ch.WorkspaceID, ch.Product); errors.Is(err, engine.ErrDeleted) || errors.Is(err, engine.ErrNoSubscription) {
+		return c.settle(ctx, ch, now, StateVoid, "deleted", "the workspace's subscription is gone", "")
+	} else if err != nil {
+		return c.unknown(ctx, ch, now, "", err)
+	}
+	card, err := c.cards.Card(ctx, ch.WorkspaceID)
+	if errors.Is(err, ErrNoCard) || (err == nil && card == nil) {
+		return c.decline(ctx, ch, now, "", "no_card", "there is no card to charge")
+	}
+	if err != nil {
+		return c.unknown(ctx, ch, now, "", err)
+	}
+	pr := c.providers[card.Name]
+	if pr == nil {
+		return c.unknown(ctx, ch, now, card.Name, fmt.Errorf("provider %q is not set up on this server", card.Name))
+	}
+	if !strings.EqualFold(card.Currency, ch.Currency) {
+		return c.decline(ctx, ch, now, card.Name, "currency", fmt.Sprintf("the card pays in %s, the charge is in %s", strings.ToUpper(card.Currency), ch.Currency))
+	}
+	cur := strings.ToUpper(ch.Currency)
+	if card.Name == "stripe" {
+		cur = strings.ToLower(cur)
+	}
+	ch.Attempts++
+	resp, err := pr.Charge(card, "", c.client, ch.WorkspaceID, ch.Reference, float64(Minor(ch.Amount)), cur)
+	switch {
+	case err != nil:
+		return c.unknown(ctx, ch, now, card.Name, err)
+	case resp == nil:
+		return c.unknown(ctx, ch, now, card.Name, errors.New("the provider gave no answer"))
+	case resp.Status:
+		return c.settle(ctx, ch, now, StatePaid, "", resp.Message, card.Name)
+	case resp.Code == payment.CodePending:
+		next := now.Add(c.Pending)
+		return StatePending, c.save(ctx, ch, map[string]any{"state": StatePending, "attempts": ch.Attempts, "next_at": next,
+			"provider": card.Name, "code": resp.Code, "message": resp.Message, "updated_at": now}, nil)
+	}
+	code := resp.Code
+	if code == "" {
+		code = payment.CodeDeclined
+	}
+	return c.decline(ctx, ch, now, card.Name, code, resp.Message)
+}
+
+// Minor is micro-units in the currency's minor unit (cents, kobo), to the nearest.
+func Minor(micro int64) int64 {
+	const per = budget.Micro / 100
+	if micro < 0 {
+		return -Minor(-micro)
+	}
+	return (micro + per/2) / per
+}
+
+func (c *Collector) data(ch *Charge) map[string]any {
+	return map[string]any{"amount": ch.Amount, "currency": ch.Currency, "reason": ch.Reason, "key": ch.Key, "reference": ch.Reference}
+}
+
+// settle ends a charge as paid or void.
+func (c *Collector) settle(ctx context.Context, ch *Charge, now time.Time, state, code, msg, provider string) (string, error) {
+	set := map[string]any{"state": state, "attempts": ch.Attempts, "next_at": nil, "code": code, "message": msg, "updated_at": now}
+	if provider != "" {
+		set["provider"] = provider
+	}
+	typ := budget.EvChargeVoid
+	if state == StatePaid {
+		set["paid_at"] = now
+		typ = budget.EvChargePaid
+	}
+	ev := budget.Event{Type: typ, Workspace: ch.WorkspaceID, Product: ch.Product, Budget: ch.Budget, At: now, Data: c.data(ch)}
+	if err := c.save(ctx, ch, set, &ev); err != nil {
+		return state, err
+	}
+	if state != StatePaid {
+		return state, nil
+	}
+	// the workspace resumes once nothing it owes is still declined
+	var owed int64
+	if err := c.db.WithContext(ctx).Model(&Charge{}).Where(`"workspace_id" = ? AND "product" = ? AND "state" = ?`,
+		ch.WorkspaceID, ch.Product, StateDeclined).Count(&owed).Error; err != nil {
+		return state, err
+	}
+	if owed > 0 {
+		return state, nil
+	}
+	if err := c.eng.Paid(ctx, ch.WorkspaceID, ch.Product); err != nil && !errors.Is(err, engine.ErrDeleted) {
+		return state, err
+	}
+	return state, nil
+}
+
+// decline records a refused charge, schedules the next try, and starts the grace.
+func (c *Collector) decline(ctx context.Context, ch *Charge, now time.Time, provider, code, msg string) (string, error) {
+	ch.Declines++
+	gap := c.Retries[len(c.Retries)-1]
+	if ch.Declines-1 < len(c.Retries) {
+		gap = c.Retries[ch.Declines-1]
+	}
+	next := now.Add(gap)
+	d := c.data(ch)
+	d["code"], d["message"], d["retryAt"] = code, msg, next
+	ev := budget.Event{Type: budget.EvChargeDeclined, Workspace: ch.WorkspaceID, Product: ch.Product, Budget: ch.Budget, At: now, Data: d}
+	set := map[string]any{"state": StateDeclined, "attempts": ch.Attempts, "declines": ch.Declines, "next_at": next,
+		"code": code, "message": msg, "updated_at": now}
+	if provider != "" {
+		set["provider"] = provider
+	}
+	if err := c.save(ctx, ch, set, &ev); err != nil {
+		return StateDeclined, err
+	}
+	err := c.eng.RenewalFailed(ctx, ch.WorkspaceID, ch.Product)
+	if err != nil && !errors.Is(err, budget.ErrState) && !errors.Is(err, engine.ErrDeleted) {
+		return StateDeclined, err
+	}
+	return StateDeclined, nil
+}
+
+// unknown records a try with no answer that settles it: the same reference is tried again soon.
+func (c *Collector) unknown(ctx context.Context, ch *Charge, now time.Time, provider string, cause error) (string, error) {
+	set := map[string]any{"attempts": ch.Attempts, "next_at": now.Add(c.Unknown), "code": "unavailable", "message": cause.Error(), "updated_at": now}
+	if provider != "" {
+		set["provider"] = provider
+	}
+	return StateDue, c.save(ctx, ch, set, nil)
+}
+
+func (c *Collector) save(ctx context.Context, ch *Charge, set map[string]any, ev *budget.Event) error {
+	return c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Charge{}).Where(`"id" = ?`, ch.ID).Updates(set).Error; err != nil {
+			return err
+		}
+		if ev == nil {
+			return nil
+		}
+		payload, _ := json.Marshal(ev.Data)
+		return tx.Create(&engine.EventRow{Type: ev.Type, WorkspaceID: ev.Workspace, Product: ev.Product, Budget: ev.Budget, Payload: payload, At: ev.At}).Error
+	})
+}
+
+// Retry makes ws's unpaid charges due now (a new card was saved); it returns how many.
+func (c *Collector) Retry(ctx context.Context, ws string) (int64, error) {
+	now := c.now().UTC()
+	res := c.db.WithContext(ctx).Model(&Charge{}).
+		Where(`"workspace_id" = ? AND "state" IN ('due', 'declined', 'pending')`, ws).
+		Updates(map[string]any{"next_at": now, "updated_at": now})
+	return res.RowsAffected, res.Error
+}
+
+// Charges are ws's charges for product, newest first, at most limit (0 is 50).
+func (c *Collector) Charges(ctx context.Context, ws, product string, limit int) ([]Charge, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var out []Charge
+	err := c.db.WithContext(ctx).Where(`"workspace_id" = ? AND "product" = ?`, ws, product).
+		Order(`"created_at" DESC, "id" DESC`).Limit(limit).Find(&out).Error
+	return out, err
+}
+
+// AccountCards finds a workspace's card among capital's saved cards (CapitalProviders, on the
+// workspace's wallet accounts): the primary one, else the newest.
+type AccountCards struct{ DB *gorm.DB }
+
+func (a AccountCards) Card(ctx context.Context, ws string) (*capitalprovider.Provider, error) {
+	var rows []capitalprovider.Provider
+	err := a.DB.WithContext(ctx).Table(`"CapitalProviders" AS p`).Select(`p.*`).
+		Joins(`JOIN "CapitalAccounts" AS a ON a."id" = p."account_id"`).
+		Where(`a."workspace_id" = ? AND p."type" = 'card' AND p."deleted_at" IS NULL AND a."deleted_at" IS NULL`, ws).
+		Order(`p."primary" DESC NULLS LAST, p."created_at" DESC`).Limit(1).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, ErrNoCard
+	}
+	return &rows[0], nil
+}

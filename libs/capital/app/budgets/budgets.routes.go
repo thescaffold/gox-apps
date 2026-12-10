@@ -10,6 +10,7 @@ import (
 //	GET    /budget/catalog                      Catalog        public (prices only)
 //	GET    /budget                              Summary        caller
 //	GET    /budget/invoices                     Invoices       caller
+//	GET    /budget/charges                      Charges        caller (needs SetCollector)
 //	POST   /budget/check                        Check          caller
 //	POST   /budget/subscribe                    Subscribe      caller (Manage)
 //	POST   /budget/upgrade                      Upgrade        caller (Manage)
@@ -19,7 +20,7 @@ import (
 //	DELETE /budget/addons/:budget               AddonOff       caller (Manage)
 //	GET    /budget/admin/catalog                StaffCatalog   admin (costs and margins)
 //	GET    /budget/admin/workspaces/:workspace  Workspace      admin
-//	POST   /budget/internal/{record,reserve,release,start,stop,check,card,renewal-failed,paid,tick}  internal
+//	POST   /budget/internal/{record,reserve,release,start,stop,check,card,renewal-failed,paid,tick,collect}  internal
 //
 // Caller routes act on the token's workspace; Manage routes also need the host's authorizer
 // (SetAuthorizer). Internal routes name the workspace in the body, so only another service
@@ -27,6 +28,7 @@ import (
 var ROUTES = router.ForRoutes(
 	router.Get("/budget/catalog", []any{BudgetController{}, "Catalog"}),
 	router.Get("/budget/invoices", []any{BudgetController{}, "Invoices"}, coreauth.Caller()...),
+	router.Get("/budget/charges", []any{BudgetController{}, "Charges"}, coreauth.Caller()...),
 	router.Get("/budget/admin/catalog", []any{BudgetController{}, "StaffCatalog"}, coreauth.Admin()...),
 	router.Get("/budget/admin/workspaces/:workspace", []any{BudgetController{}, "Workspace"}, coreauth.Admin()...),
 	router.Get("/budget", []any{BudgetController{}, "Summary"}, coreauth.Caller()...),
@@ -47,4 +49,5 @@ var ROUTES = router.ForRoutes(
 	router.Post("/budget/internal/renewal-failed", []any{BudgetController{}, "RenewalFailed"}, coreauth.Internal()...),
 	router.Post("/budget/internal/paid", []any{BudgetController{}, "Paid"}, coreauth.Internal()...),
 	router.Post("/budget/internal/tick", []any{BudgetController{}, "Tick"}, coreauth.Internal()...),
+	router.Post("/budget/internal/collect", []any{BudgetController{}, "Collect"}, coreauth.Internal()...),
 )

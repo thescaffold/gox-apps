@@ -57,6 +57,15 @@ func New(db *gorm.DB, catalogs ...*budget.Catalog) (*Engine, error) {
 // WithClock sets the engine's clock (tests).
 func (e *Engine) WithClock(now func() time.Time) *Engine { e.now = now; return e }
 
+// WithDB is a copy of the engine on db, for a change that must commit or roll back with the
+// caller's transaction (Origine records usage inside its own): the engine's work runs in a
+// savepoint of it, and the workspace's subscription row stays locked until it ends.
+func (e *Engine) WithDB(db *gorm.DB) *Engine {
+	c := *e
+	c.db = db
+	return &c
+}
+
 // WithPublisher sets a publisher called with every event in its transaction. Events are
 // stored in CapitalBudgetEvents either way (Unpublished, MarkPublished).
 func (e *Engine) WithPublisher(p Publisher) *Engine { e.publish = p; return e }

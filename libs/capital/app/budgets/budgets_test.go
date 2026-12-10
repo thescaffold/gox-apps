@@ -13,7 +13,10 @@ import (
 
 	"github.com/awesome-goose/goose/modules/sql"
 	"github.com/awesome-goose/goose/types"
+	"github.com/thescaffold/gox-apps/libs/capital/app/payment"
+	capitalprovider "github.com/thescaffold/gox-apps/libs/capital/app/provider"
 	"github.com/thescaffold/gox-apps/libs/capital/budget"
+	"github.com/thescaffold/gox-apps/libs/capital/budget/collect"
 	"github.com/thescaffold/gox-apps/libs/capital/budget/engine"
 	"github.com/thescaffold/gox-apps/libs/capital/migrations"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
@@ -48,12 +51,12 @@ func origine() *budget.Catalog {
 func reset(t *testing.T) {
 	t.Helper()
 	mu.Lock()
-	catalogs, authorizer, publisher, built, builtOn = map[string]*budget.Catalog{}, nil, nil, nil, nil
+	catalogs, authorizer, publisher, collector, built, builtOn = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil
 	clock = func() time.Time { return dec1 }
 	mu.Unlock()
 	t.Cleanup(func() {
 		mu.Lock()
-		catalogs, authorizer, publisher, built, builtOn = map[string]*budget.Catalog{}, nil, nil, nil, nil
+		catalogs, authorizer, publisher, collector, built, builtOn = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil
 		clock = time.Now
 		mu.Unlock()
 	})
@@ -196,7 +199,10 @@ func dbFixture(t *testing.T) *gorm.DB {
 	if err := (&migrations.CreateCapitalBudgets{}).Run((&sql.Query{}).With(&sql.Db{DB: db})); err != nil {
 		t.Fatal(err)
 	}
-	for _, tbl := range []string{"Subscriptions", "Accounts", "Ledger", "Invoices", "Events"} {
+	if err := (&migrations.AddCapitalBudgetCharges{}).Run((&sql.Query{}).With(&sql.Db{DB: db})); err != nil {
+		t.Fatal(err)
+	}
+	for _, tbl := range []string{"Subscriptions", "Accounts", "Ledger", "Invoices", "Events", "Charges"} {
 		if err := db.Exec(fmt.Sprintf(`TRUNCATE "CapitalBudget%s"`, tbl)).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +252,7 @@ func TestControllerFlow(t *testing.T) {
 	status("record without a workspace", c.Record(&UsageDto{SKU: "minute", Qty: budget.Units(1)}), http.StatusBadRequest)
 	status("record", c.Record(&UsageDto{Workspace: "ws-c", SKU: "minute", Qty: budget.Units(100), Key: "k1"}), 200)
 	status("record again", c.Record(&UsageDto{Workspace: "ws-c", SKU: "minute", Qty: budget.Units(100), Key: "k1"}), 200)
-	status("record an hourly item", c.Record(&UsageDto{Workspace: "ws-c", SKU: "db-xs", Qty: budget.Units(1)}), http.StatusBadRequest)
+	status("record hours of an hourly item", c.Record(&UsageDto{Workspace: "ws-c", SKU: "db-xs", Qty: budget.Units(2), Key: "h1"}), 200)
 	status("record an unknown item", c.Record(&UsageDto{Workspace: "ws-c", SKU: "zzz", Qty: budget.Units(1)}), http.StatusBadRequest)
 	status("start", c.Start(&UsageDto{Workspace: "ws-c", Entity: "db-1", SKU: "db-xs", Qty: budget.Units(1)}), 200)
 
@@ -272,4 +278,72 @@ func TestControllerFlow(t *testing.T) {
 	status("staff summary", c.Workspace(&WorkspaceDto{Workspace: "ws-c"}), 200)
 	status("stop", c.Stop(&UsageDto{Workspace: "ws-c", Entity: "db-1"}), 200)
 	status("tick", c.Tick(&TickDto{}), 200)
+}
+
+type stripe struct{ declines int }
+
+func (f *stripe) Name() string { return "stripe" }
+func (f *stripe) Init(_, _, _, _, _, _ string, _ float64, _ string) (map[string]any, error) {
+	return nil, nil
+}
+func (f *stripe) Verify(_, _, _, _ string, _ float64, _ string) (*payment.ProviderResponse, error) {
+	return nil, nil
+}
+func (f *stripe) Charge(_ *capitalprovider.Provider, _, _, _, _ string, _ float64, _ string) (*payment.ProviderResponse, error) {
+	if f.declines > 0 {
+		f.declines--
+		return &payment.ProviderResponse{Status: false, Code: "card_declined"}, nil
+	}
+	return &payment.ProviderResponse{Status: true}, nil
+}
+
+type oneCard struct{}
+
+func (oneCard) Card(context.Context, string) (*capitalprovider.Provider, error) {
+	return &capitalprovider.Provider{Name: "stripe", Type: "card", Currency: "usd"}, nil
+}
+
+func TestCollectorRoutes(t *testing.T) {
+	db := dbFixture(t)
+	reset(t)
+	c := &BudgetController{svc: &BudgetService{gorm: db}}
+	if err := Register(origine()); err != nil {
+		t.Fatal(err)
+	}
+	SetAuthorizer(func(context.Context, ntxctx.NTXContext, string, Action) error { return nil })
+	me := ntxctx.NTXContext{UserID: "u1", WorkspaceID: "ws-k"}
+	if got := c.Collect(&TickDto{}).Code(); got != http.StatusServiceUnavailable {
+		t.Fatalf("collect without a collector: %d", got)
+	}
+	if got := c.Charges(&InvoicesDto{NTX: me}).Code(); got != http.StatusServiceUnavailable {
+		t.Fatalf("charges without a collector: %d", got)
+	}
+	e, err := Engine(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pay := &stripe{declines: 1}
+	SetCollector(collect.New(db, e, oneCard{}, "origine", pay).WithClock(clock))
+
+	if out := c.Subscribe(&SubscribeDto{NTX: me, Band: "o-25"}); out.Code() != http.StatusCreated {
+		t.Fatalf("subscribe: %d", out.Code())
+	}
+	if out := c.Card(&UsageDto{Workspace: "ws-k"}); out.Code() != 200 { // converts: the conversion charge is queued
+		t.Fatalf("card: %d", out.Code())
+	}
+	res := envelope(t, c.Collect(&TickDto{})).Data.(collect.Result)
+	if res.Declined != 1 {
+		t.Fatalf("first collect = %+v", res)
+	}
+	// a new card: the declined charge is due again at once, and pays
+	if out := c.Card(&UsageDto{Workspace: "ws-k"}); out.Code() != 200 {
+		t.Fatalf("second card: %d", out.Code())
+	}
+	if res = envelope(t, c.Collect(&TickDto{})).Data.(collect.Result); res.Paid != 1 {
+		t.Fatalf("second collect = %+v", res)
+	}
+	ch := envelope(t, c.Charges(&InvoicesDto{NTX: me})).Data.([]collect.Charge)
+	if len(ch) != 1 || ch[0].State != collect.StatePaid || ch[0].Declines != 1 {
+		t.Fatalf("charges = %+v", ch)
+	}
 }

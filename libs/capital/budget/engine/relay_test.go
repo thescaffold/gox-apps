@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/thescaffold/gox-apps/libs/capital/budget"
+	"gorm.io/gorm"
 )
 
 func TestInvoicesAndRelay(t *testing.T) {
@@ -66,5 +67,33 @@ func TestInvoicesAndRelay(t *testing.T) {
 	}
 	if n, err := e.Relay(ctx, 100, func(budget.Event) error { return nil }); n != 0 || err != nil {
 		t.Fatalf("second relay: n=%d err=%v", n, err)
+	}
+}
+
+// A record made in the caller's transaction is gone with it.
+func TestWithDBJoinsTheCallersTransaction(t *testing.T) {
+	e, _ := fixture(t)
+	if _, err := e.Subscribe(ctx, "ws-tx", "origine", "o-25", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("caller failed")
+	err := e.db.Transaction(func(tx *gorm.DB) error {
+		if err := e.WithDB(tx).Record(ctx, "ws-tx", "origine", "minute", budget.Units(100), "tx-1"); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	s, err := e.Get(ctx, "ws-tx", "origine")
+	if err != nil || s.Accounts[budget.BandBudget].Used != 0 {
+		t.Fatalf("rolled back, but used = %d (%v)", s.Accounts[budget.BandBudget].Used, err)
+	}
+	err = e.db.Transaction(func(tx *gorm.DB) error {
+		return e.WithDB(tx).Record(ctx, "ws-tx", "origine", "minute", budget.Units(100), "tx-1")
+	})
+	if s, _ = e.Get(ctx, "ws-tx", "origine"); err != nil || s.Accounts[budget.BandBudget].Used == 0 {
+		t.Fatalf("committed, but used = %d (%v)", s.Accounts[budget.BandBudget].Used, err)
 	}
 }

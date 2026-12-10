@@ -1,0 +1,348 @@
+package budgets
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/awesome-goose/goose/types"
+	"github.com/thescaffold/gox-apps/libs/capital/budget"
+	"github.com/thescaffold/gox-apps/libs/capital/budget/engine"
+	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
+	"github.com/thescaffold/gox-packages/libs/core/response"
+)
+
+const title = "budget"
+
+type BudgetController struct {
+	svc *BudgetService `inject:""`
+}
+
+// fail turns an engine error into the response a caller can act on.
+func fail(err error) types.Output {
+	msg := err.Error()
+	switch {
+	case errors.Is(err, ErrNoWorkspace):
+		return response.BadRequest(title, msg)
+	case errors.Is(err, ErrForbidden):
+		return response.Forbidden(title, msg)
+	case errors.Is(err, ErrNotConfigured):
+		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "not_configured")
+	case errors.Is(err, engine.ErrNoSubscription):
+		return response.ErrorCode(title, msg, http.StatusNotFound, "no_subscription")
+	case errors.Is(err, engine.ErrExists):
+		return response.ErrorCode(title, msg, http.StatusConflict, "subscribed")
+	case errors.Is(err, engine.ErrDeleted):
+		return response.ErrorCode(title, msg, http.StatusGone, "deleted")
+	case errors.Is(err, engine.ErrCardRequired):
+		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_required")
+	case errors.Is(err, budget.ErrInvalid):
+		return response.ErrorCode(title, msg, http.StatusBadRequest, "invalid")
+	case errors.Is(err, budget.ErrState):
+		return response.ErrorCode(title, msg, http.StatusConflict, "state")
+	case errors.Is(err, engine.ErrUnknownProduct), errors.Is(err, engine.ErrUnknownItem),
+		errors.Is(err, engine.ErrUnknownBand), errors.Is(err, engine.ErrNotOffered), errors.Is(err, budget.ErrNoPrice):
+		return response.BadRequest(title, msg)
+	}
+	return response.InternalServerError(title, msg)
+}
+
+// begin resolves the product, checks the caller may do act, and returns the engine.
+func (c *BudgetController) begin(ntx ntxctx.NTXContext, p string, act Action) (context.Context, *engine.Engine, string, types.Output) {
+	ctx := context.Background()
+	prod, err := product(p)
+	if err != nil {
+		return nil, nil, "", fail(err)
+	}
+	if err := authorize(ctx, ntx, prod, act); err != nil {
+		return nil, nil, "", fail(err)
+	}
+	e, err := c.svc.Engine()
+	if err != nil {
+		return nil, nil, "", fail(err)
+	}
+	return ctx, e, prod, nil
+}
+
+// ---- public
+
+// Catalog is the product's catalogue as customers see it.
+func (c *BudgetController) Catalog(dto *CatalogDto) types.Output {
+	prod, err := product(dto.Product)
+	if err != nil {
+		return fail(err)
+	}
+	e, err := c.svc.Engine()
+	if err != nil {
+		return fail(err)
+	}
+	cat, err := e.Catalog(prod)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(Public(cat, clock()), title, "ok", nil)
+}
+
+// ---- the caller's workspace
+
+func (c *BudgetController) Summary(dto *SummaryDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Read)
+	if out != nil {
+		return out
+	}
+	s, err := e.Get(ctx, dto.NTX.WorkspaceID, prod)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(s, title, "ok", nil)
+}
+
+func (c *BudgetController) Invoices(dto *InvoicesDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Read)
+	if out != nil {
+		return out
+	}
+	inv, err := e.Invoices(ctx, dto.NTX.WorkspaceID, prod, dto.Limit)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(inv, title, "ok", nil)
+}
+
+func (c *BudgetController) Check(dto *CheckDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Read)
+	if out != nil {
+		return out
+	}
+	d, err := e.Check(ctx, dto.NTX.WorkspaceID, prod, dto.SKU, dto.Qty)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(d, title, "ok", nil)
+}
+
+func (c *BudgetController) Subscribe(dto *SubscribeDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	currency := dto.Currency
+	if currency == "" && dto.NTX.Preference != nil {
+		if v, ok := dto.NTX.Preference["currency"].(string); ok {
+			currency = v
+		}
+	}
+	sub, err := e.Subscribe(ctx, dto.NTX.WorkspaceID, prod, dto.Band, engine.Options{Currency: currency, Policy: budget.Policy(dto.Policy)})
+	if err != nil {
+		return fail(err)
+	}
+	return response.Created(sub, title, "subscribed")
+}
+
+func (c *BudgetController) Upgrade(dto *BandDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if err := e.Upgrade(ctx, dto.NTX.WorkspaceID, prod, dto.Band); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "upgraded")
+}
+
+func (c *BudgetController) Downgrade(dto *BandDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if err := e.Downgrade(ctx, dto.NTX.WorkspaceID, prod, dto.Band); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "downgrade at renewal")
+}
+
+func (c *BudgetController) SetPolicy(dto *PolicyDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if err := e.SetPolicy(ctx, dto.NTX.WorkspaceID, prod, dto.Budget, budget.Policy(dto.Policy), dto.Thresholds); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "policy set")
+}
+
+func (c *BudgetController) AddonOn(dto *BandDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if err := e.AddonOn(ctx, dto.NTX.WorkspaceID, prod, dto.Band); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "add-on on")
+}
+
+func (c *BudgetController) AddonOff(dto *AddonOffDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if err := e.AddonOff(ctx, dto.NTX.WorkspaceID, prod, dto.Budget); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "add-on off")
+}
+
+func (c *BudgetController) summary(ctx context.Context, e *engine.Engine, ws, prod, msg string) types.Output {
+	s, err := e.Get(ctx, ws, prod)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(s, title, msg, nil)
+}
+
+// ---- staff
+
+// StaffCatalog is the catalogue with costs, fees, margins and hidden bands.
+func (c *BudgetController) StaffCatalog(dto *CatalogDto) types.Output {
+	prod, err := product(dto.Product)
+	if err != nil {
+		return fail(err)
+	}
+	e, err := c.svc.Engine()
+	if err != nil {
+		return fail(err)
+	}
+	cat, err := e.Catalog(prod)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(Staff(cat), title, "ok", nil)
+}
+
+// Workspace is any workspace's summary, for support.
+func (c *BudgetController) Workspace(dto *WorkspaceDto) types.Output {
+	prod, err := product(dto.Product)
+	if err != nil {
+		return fail(err)
+	}
+	e, err := c.svc.Engine()
+	if err != nil {
+		return fail(err)
+	}
+	return c.summary(context.Background(), e, dto.Workspace, prod, "ok")
+}
+
+// ---- internal: products' services
+
+// usage resolves an internal call's product and engine.
+func (c *BudgetController) usage(dto *UsageDto) (context.Context, *engine.Engine, string, types.Output) {
+	if dto.Workspace == "" {
+		return nil, nil, "", fail(ErrNoWorkspace)
+	}
+	prod, err := product(dto.Product)
+	if err != nil {
+		return nil, nil, "", fail(err)
+	}
+	e, err := c.svc.Engine()
+	if err != nil {
+		return nil, nil, "", fail(err)
+	}
+	return context.Background(), e, prod, nil
+}
+
+func (c *BudgetController) done(err error) types.Output {
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(nil, title, "ok", nil)
+}
+
+func (c *BudgetController) Record(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.Record(ctx, dto.Workspace, prod, dto.SKU, dto.Qty, dto.Key))
+}
+
+func (c *BudgetController) Reserve(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.Reserve(ctx, dto.Workspace, prod, dto.SKU, dto.Qty, dto.Key))
+}
+
+func (c *BudgetController) Release(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.Release(ctx, dto.Workspace, prod, dto.SKU, dto.Qty))
+}
+
+func (c *BudgetController) Start(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.Start(ctx, dto.Workspace, prod, dto.Entity, dto.SKU, dto.Qty))
+}
+
+func (c *BudgetController) Stop(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.Stop(ctx, dto.Workspace, prod, dto.Entity))
+}
+
+func (c *BudgetController) InternalCheck(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	d, err := e.Check(ctx, dto.Workspace, prod, dto.SKU, dto.Qty)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(d, title, "ok", nil)
+}
+
+// Card: the workspace added a card (the payment flow calls this).
+func (c *BudgetController) Card(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.AddCard(ctx, dto.Workspace, prod))
+}
+
+// RenewalFailed: the month's charge was declined; grace starts.
+func (c *BudgetController) RenewalFailed(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.RenewalFailed(ctx, dto.Workspace, prod))
+}
+
+// Paid: an outstanding charge was paid; a halted or grace workspace resumes.
+func (c *BudgetController) Paid(dto *UsageDto) types.Output {
+	ctx, e, prod, out := c.usage(dto)
+	if out != nil {
+		return out
+	}
+	return c.done(e.Paid(ctx, dto.Workspace, prod))
+}
+
+// Tick moves every subscription along; a cron job calls it every few minutes.
+func (c *BudgetController) Tick(dto *TickDto) types.Output {
+	e, err := c.svc.Engine()
+	if err != nil {
+		return fail(err)
+	}
+	return c.done(e.Tick(context.Background()))
+}

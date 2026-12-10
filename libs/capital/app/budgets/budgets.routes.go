@@ -1,0 +1,50 @@
+package budgets
+
+import (
+	"github.com/awesome-goose/goose/modules/router"
+	coreauth "github.com/thescaffold/gox-packages/libs/core/auth"
+)
+
+// ROUTES:
+//
+//	GET    /budget/catalog                      Catalog        public (prices only)
+//	GET    /budget                              Summary        caller
+//	GET    /budget/invoices                     Invoices       caller
+//	POST   /budget/check                        Check          caller
+//	POST   /budget/subscribe                    Subscribe      caller (Manage)
+//	POST   /budget/upgrade                      Upgrade        caller (Manage)
+//	POST   /budget/downgrade                    Downgrade      caller (Manage)
+//	PUT    /budget/policy                       SetPolicy      caller (Manage)
+//	POST   /budget/addons                       AddonOn        caller (Manage)
+//	DELETE /budget/addons/:budget               AddonOff       caller (Manage)
+//	GET    /budget/admin/catalog                StaffCatalog   admin (costs and margins)
+//	GET    /budget/admin/workspaces/:workspace  Workspace      admin
+//	POST   /budget/internal/{record,reserve,release,start,stop,check,card,renewal-failed,paid,tick}  internal
+//
+// Caller routes act on the token's workspace; Manage routes also need the host's authorizer
+// (SetAuthorizer). Internal routes name the workspace in the body, so only another service
+// (signed with HMAC_KEY) or a platform admin may call them.
+var ROUTES = router.ForRoutes(
+	router.Get("/budget/catalog", []any{BudgetController{}, "Catalog"}),
+	router.Get("/budget/invoices", []any{BudgetController{}, "Invoices"}, coreauth.Caller()...),
+	router.Get("/budget/admin/catalog", []any{BudgetController{}, "StaffCatalog"}, coreauth.Admin()...),
+	router.Get("/budget/admin/workspaces/:workspace", []any{BudgetController{}, "Workspace"}, coreauth.Admin()...),
+	router.Get("/budget", []any{BudgetController{}, "Summary"}, coreauth.Caller()...),
+	router.Post("/budget/check", []any{BudgetController{}, "Check"}, coreauth.Caller()...),
+	router.Post("/budget/subscribe", []any{BudgetController{}, "Subscribe"}, coreauth.Caller()...),
+	router.Post("/budget/upgrade", []any{BudgetController{}, "Upgrade"}, coreauth.Caller()...),
+	router.Post("/budget/downgrade", []any{BudgetController{}, "Downgrade"}, coreauth.Caller()...),
+	router.Put("/budget/policy", []any{BudgetController{}, "SetPolicy"}, coreauth.Caller()...),
+	router.Post("/budget/addons", []any{BudgetController{}, "AddonOn"}, coreauth.Caller()...),
+	router.Delete("/budget/addons/:budget", []any{BudgetController{}, "AddonOff"}, coreauth.Caller()...),
+	router.Post("/budget/internal/record", []any{BudgetController{}, "Record"}, coreauth.Internal()...),
+	router.Post("/budget/internal/reserve", []any{BudgetController{}, "Reserve"}, coreauth.Internal()...),
+	router.Post("/budget/internal/release", []any{BudgetController{}, "Release"}, coreauth.Internal()...),
+	router.Post("/budget/internal/start", []any{BudgetController{}, "Start"}, coreauth.Internal()...),
+	router.Post("/budget/internal/stop", []any{BudgetController{}, "Stop"}, coreauth.Internal()...),
+	router.Post("/budget/internal/check", []any{BudgetController{}, "InternalCheck"}, coreauth.Internal()...),
+	router.Post("/budget/internal/card", []any{BudgetController{}, "Card"}, coreauth.Internal()...),
+	router.Post("/budget/internal/renewal-failed", []any{BudgetController{}, "RenewalFailed"}, coreauth.Internal()...),
+	router.Post("/budget/internal/paid", []any{BudgetController{}, "Paid"}, coreauth.Internal()...),
+	router.Post("/budget/internal/tick", []any{BudgetController{}, "Tick"}, coreauth.Internal()...),
+)

@@ -1,0 +1,839 @@
+// Package engine keeps budgets in Postgres: it loads a workspace's Subscription and Accounts,
+// applies the budget package's rules under a row lock, and saves them with the ledger, closed
+// months and events in one transaction. Tables: migrations.CreateCapitalBudgets.
+//
+// Every change to a workspace's product locks its subscription row (SELECT … FOR UPDATE), so
+// usage recorded at the same time from several places adds up exactly.
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/thescaffold/gox-apps/libs/capital/budget"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var (
+	ErrUnknownProduct = errors.New("budget: unknown product")
+	ErrUnknownItem    = errors.New("budget: unknown item")
+	ErrUnknownBand    = errors.New("budget: unknown band")
+	ErrNotOffered     = errors.New("budget: band not offered")
+	ErrExists         = errors.New("budget: already subscribed")
+	ErrNoSubscription = errors.New("budget: no subscription")
+	ErrDeleted        = errors.New("budget: subscription deleted")
+	ErrCardRequired   = errors.New("budget: a card is required")
+)
+
+// Publisher is called for each event inside the transaction that made it (an outbox).
+type Publisher func(tx *gorm.DB, ev budget.Event) error
+
+// Engine keeps budgets for the products whose catalogues it holds.
+type Engine struct {
+	db       *gorm.DB
+	catalogs map[string]*budget.Catalog
+	now      func() time.Time
+	publish  Publisher
+}
+
+// New validates the catalogues and returns an engine on db.
+func New(db *gorm.DB, catalogs ...*budget.Catalog) (*Engine, error) {
+	e := &Engine{db: db, catalogs: map[string]*budget.Catalog{}, now: time.Now}
+	for _, c := range catalogs {
+		if err := c.Validate(); err != nil {
+			return nil, err
+		}
+		e.catalogs[c.Product] = c
+	}
+	return e, nil
+}
+
+// WithClock sets the engine's clock (tests).
+func (e *Engine) WithClock(now func() time.Time) *Engine { e.now = now; return e }
+
+// WithPublisher sets a publisher called with every event in its transaction. Events are
+// stored in CapitalBudgetEvents either way (Unpublished, MarkPublished).
+func (e *Engine) WithPublisher(p Publisher) *Engine { e.publish = p; return e }
+
+// Catalog is product's catalogue.
+func (e *Engine) Catalog(product string) (*budget.Catalog, error) {
+	c, ok := e.catalogs[product]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownProduct, product)
+	}
+	return c, nil
+}
+
+// ---- rows
+
+type subRow struct {
+	WorkspaceID string          `gorm:"column:workspace_id;primaryKey"`
+	Product     string          `gorm:"column:product;primaryKey"`
+	State       string          `gorm:"column:state"`
+	BandKey     string          `gorm:"column:band_key"`
+	Data        json.RawMessage `gorm:"column:data;type:jsonb"`
+	UpdatedAt   time.Time       `gorm:"column:updated_at"`
+}
+
+func (subRow) TableName() string { return "CapitalBudgetSubscriptions" }
+
+type accountRow struct {
+	WorkspaceID string          `gorm:"column:workspace_id;primaryKey"`
+	Product     string          `gorm:"column:product;primaryKey"`
+	Budget      string          `gorm:"column:budget;primaryKey"`
+	Period      string          `gorm:"column:period;primaryKey"`
+	BandKey     string          `gorm:"column:band_key"`
+	Amount      int64           `gorm:"column:amount"`
+	Spent       int64           `gorm:"column:spent"`
+	Halted      bool            `gorm:"column:halted"`
+	Data        json.RawMessage `gorm:"column:data;type:jsonb"`
+	UpdatedAt   time.Time       `gorm:"column:updated_at"`
+}
+
+func (accountRow) TableName() string { return "CapitalBudgetAccounts" }
+
+type ledgerRow struct {
+	ID          int64     `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID string    `gorm:"column:workspace_id"`
+	Product     string    `gorm:"column:product"`
+	Budget      string    `gorm:"column:budget"`
+	Period      string    `gorm:"column:period"`
+	Op          string    `gorm:"column:op"`
+	SKU         string    `gorm:"column:sku"`
+	Entity      string    `gorm:"column:entity"`
+	Qty         int64     `gorm:"column:qty"`
+	Cost        int64     `gorm:"column:cost"`
+	Key         *string   `gorm:"column:key"`
+	At          time.Time `gorm:"column:at"`
+}
+
+func (ledgerRow) TableName() string { return "CapitalBudgetLedger" }
+
+type invoiceRow struct {
+	WorkspaceID string          `gorm:"column:workspace_id;primaryKey"`
+	Product     string          `gorm:"column:product;primaryKey"`
+	Budget      string          `gorm:"column:budget;primaryKey"`
+	Period      string          `gorm:"column:period;primaryKey"`
+	Due         int64           `gorm:"column:due"`
+	Data        json.RawMessage `gorm:"column:data;type:jsonb"`
+}
+
+func (invoiceRow) TableName() string { return "CapitalBudgetInvoices" }
+
+// EventRow is a stored event.
+type EventRow struct {
+	ID          int64           `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	Type        string          `gorm:"column:type" json:"type"`
+	WorkspaceID string          `gorm:"column:workspace_id" json:"workspace"`
+	Product     string          `gorm:"column:product" json:"product"`
+	Budget      string          `gorm:"column:budget" json:"budget,omitempty"`
+	Payload     json.RawMessage `gorm:"column:payload;type:jsonb" json:"payload"`
+	At          time.Time       `gorm:"column:at" json:"at"`
+	PublishedAt *time.Time      `gorm:"column:published_at" json:"publishedAt,omitempty"`
+}
+
+func (EventRow) TableName() string { return "CapitalBudgetEvents" }
+
+// ---- the unit of work
+
+// state is one workspace's product, loaded and locked.
+type state struct {
+	e        *Engine
+	tx       *gorm.DB
+	cat      *budget.Catalog
+	sub      *budget.Subscription
+	accounts map[string]*budget.Account // current month, by budget name
+	dirty    map[string]bool
+	events   []budget.Event
+	now      time.Time
+}
+
+func (e *Engine) load(tx *gorm.DB, ws, product string, now time.Time) (*state, error) {
+	cat, err := e.Catalog(product)
+	if err != nil {
+		return nil, err
+	}
+	var row subRow
+	err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND product = ?", ws, product).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNoSubscription
+	} else if err != nil {
+		return nil, err
+	}
+	s := &state{e: e, tx: tx, cat: cat, sub: &budget.Subscription{}, accounts: map[string]*budget.Account{}, dirty: map[string]bool{}, now: now}
+	if err := json.Unmarshal(row.Data, s.sub); err != nil {
+		return nil, err
+	}
+	// each budget's latest month, rolled over to now
+	var rows []accountRow
+	if err := tx.Raw(`SELECT DISTINCT ON ("budget") * FROM "CapitalBudgetAccounts" WHERE "workspace_id" = ? AND "product" = ? ORDER BY "budget", "period" DESC`, ws, product).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		a := &budget.Account{}
+		if err := json.Unmarshal(r.Data, a); err != nil {
+			return nil, err
+		}
+		if err := s.rollover(a); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// rollover closes a's months up to now and renews it while the subscription runs.
+func (s *state) rollover(a *budget.Account) error {
+	for a != nil && a.Period < budget.Period(s.now) {
+		inv := a.Close(s.cat)
+		if err := s.saveAccount(a); err != nil {
+			return err
+		}
+		data, _ := json.Marshal(inv)
+		if err := s.tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&invoiceRow{WorkspaceID: a.Workspace, Product: a.Product, Budget: a.Budget, Period: a.Period, Due: inv.Due, Data: data}).Error; err != nil {
+			return err
+		}
+		next := budget.PeriodEnd(budget.PeriodStartOf(a.Period))
+		s.emit(budget.Event{Type: budget.EvInvoice, Workspace: a.Workspace, Product: a.Product, Budget: a.Budget, At: next, Data: map[string]any{"invoice": inv}})
+		if inv.Due > 0 {
+			s.charge(a, inv.Due, budget.ChargeOverageClose, a.Period, next)
+		}
+		renewed, err := s.renew(a, next)
+		if err != nil {
+			return err
+		}
+		a = renewed
+	}
+	if a != nil {
+		s.accounts[a.Budget], s.dirty[a.Budget] = a, true
+		s.emit(a.Accrue(s.cat, s.now)...)
+	}
+	return nil
+}
+
+// renew opens the month starting at next for a's budget, or nil when it doesn't go on.
+func (s *state) renew(a *budget.Account, next time.Time) (*budget.Account, error) {
+	sub := s.sub
+	switch sub.State {
+	case budget.StateTrial, budget.StateActive, budget.StateGrace:
+	default:
+		return nil, nil
+	}
+	key := ""
+	if a.Budget == budget.BandBudget {
+		key = sub.Renewed()
+	} else if key = sub.Addons[a.Budget]; key == "" {
+		return nil, nil // the add-on was turned off
+	}
+	band, ok := s.cat.Band(key)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownBand, key)
+	}
+	n, ev, err := a.Renew(s.cat, band, next)
+	if err != nil {
+		return nil, err
+	}
+	if sub.State == budget.StateTrial && a.Budget == budget.BandBudget {
+		// a trial running into a new month keeps what is left of its capped budget
+		n.Trial, n.Amount = true, max(a.Amount-a.Spent(), 0)
+		n.GroupCaps = map[string]int64{}
+		for g, c := range a.GroupCaps {
+			n.GroupCaps[g] = max(c-a.GroupUsed[g], 0)
+		}
+	} else if n.Amount > 0 {
+		s.charge(n, n.Amount, budget.ChargeRenewal, n.Period, next)
+	}
+	s.emit(ev...)
+	return n, nil
+}
+
+func (s *state) emit(evs ...budget.Event) {
+	for _, ev := range evs {
+		s.events = append(s.events, ev)
+		if ev.Type == budget.EvOverageStep {
+			a := s.accounts[ev.Budget]
+			if a != nil {
+				s.charge(a, ev.Data["amount"].(int64), budget.ChargeOverage, fmt.Sprintf("%s-step-%d", a.Period, ev.Data["step"]), ev.At)
+			}
+		}
+	}
+}
+
+func (s *state) charge(a *budget.Account, amount int64, reason, key string, at time.Time) {
+	s.events = append(s.events, budget.Event{Type: budget.EvChargeDue, Workspace: a.Workspace, Product: a.Product, Budget: a.Budget, At: at.UTC(),
+		Data: map[string]any{"amount": amount, "currency": a.Currency, "reason": reason, "band": a.BandKey,
+			"key": fmt.Sprintf("%s/%s/%s/%s/%s", a.Workspace, a.Product, a.Budget, reason, key)}})
+}
+
+func (s *state) saveAccount(a *budget.Account) error {
+	data, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return s.tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&accountRow{WorkspaceID: a.Workspace, Product: a.Product, Budget: a.Budget, Period: a.Period, BandKey: a.BandKey,
+		Amount: a.Amount, Spent: a.Spent(), Halted: a.Halted, Data: data, UpdatedAt: s.now}).Error
+}
+
+func (s *state) save() error {
+	data, err := json.Marshal(s.sub)
+	if err != nil {
+		return err
+	}
+	if err := s.tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&subRow{WorkspaceID: s.sub.Workspace, Product: s.sub.Product, State: string(s.sub.State), BandKey: s.sub.BandKey, Data: data, UpdatedAt: s.now}).Error; err != nil {
+		return err
+	}
+	names := make([]string, 0, len(s.dirty))
+	for n := range s.dirty {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if a := s.accounts[n]; a != nil {
+			if err := s.saveAccount(a); err != nil {
+				return err
+			}
+		}
+	}
+	for _, ev := range s.events {
+		payload, _ := json.Marshal(ev.Data)
+		if payload == nil || string(payload) == "null" {
+			payload = json.RawMessage(`{}`)
+		}
+		if err := s.tx.Create(&EventRow{Type: ev.Type, WorkspaceID: ev.Workspace, Product: ev.Product, Budget: ev.Budget, Payload: payload, At: ev.At}).Error; err != nil {
+			return err
+		}
+		if s.e.publish != nil {
+			if err := s.e.publish(s.tx, ev); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *state) ledger(a *budget.Account, op, sku, entity string, qty, cost int64, key string) (bool, error) {
+	row := &ledgerRow{WorkspaceID: s.sub.Workspace, Product: s.sub.Product, Period: budget.Period(s.now), Op: op, SKU: sku, Entity: entity, Qty: qty, Cost: cost, At: s.now}
+	if a != nil {
+		row.Budget, row.Period = a.Budget, a.Period
+	}
+	if key != "" {
+		row.Key = &key
+		res := s.tx.Clauses(clause.OnConflict{DoNothing: true}).Create(row)
+		return res.RowsAffected == 1, res.Error
+	}
+	return true, s.tx.Create(row).Error
+}
+
+// do runs fn on ws's product in a transaction and saves what it changed.
+func (e *Engine) do(ctx context.Context, ws, product string, fn func(s *state) error) error {
+	err := e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		s, err := e.load(tx, ws, product, e.now().UTC())
+		if err != nil {
+			return err
+		}
+		if s.sub.State == budget.StateDeleted {
+			return ErrDeleted
+		}
+		if err := fn(s); err != nil {
+			return err
+		}
+		return s.save()
+	})
+	if errors.Is(err, errDuplicate) {
+		return nil // a repeated idempotency key: already counted, nothing changes
+	}
+	return err
+}
+
+// account is the month's account for it's budget, or nil when that add-on is off.
+func (s *state) account(it budget.Item) *budget.Account { return s.accounts[it.Budget] }
+
+func (s *state) item(sku string) (budget.Item, error) {
+	it, ok := s.cat.Item(sku, s.now)
+	if !ok {
+		return budget.Item{}, fmt.Errorf("%w: %s", ErrUnknownItem, sku)
+	}
+	return it, nil
+}
+
+// ---- operations
+
+// Options for Subscribe.
+type Options struct {
+	Currency string        // "" is the catalogue's
+	Policy   budget.Policy // "" is halt
+	// AllowHidden lets a hidden band be used (Origine's Free for organizations already on it).
+	AllowHidden bool
+}
+
+// Subscribe starts ws on band: a 14-day trial without a card, or a free band at once.
+func (e *Engine) Subscribe(ctx context.Context, ws, product, bandKey string, o Options) (*budget.Subscription, error) {
+	cat, err := e.Catalog(product)
+	if err != nil {
+		return nil, err
+	}
+	band, ok := cat.Band(bandKey)
+	if !ok || band.Budget != budget.BandBudget {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+	}
+	if (band.Hidden && !o.AllowHidden) || band.Custom {
+		return nil, fmt.Errorf("%w: %s", ErrNotOffered, bandKey)
+	}
+	now := e.now().UTC()
+	sub := budget.StartTrial(ws, product, band, now)
+	a, err := budget.Open(cat, ws, band, o.Currency, o.Policy, sub.State == budget.StateTrial, now)
+	if err != nil {
+		return nil, err
+	}
+	err = e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		data, _ := json.Marshal(sub)
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&subRow{WorkspaceID: ws, Product: product, State: string(sub.State), BandKey: sub.BandKey, Data: data, UpdatedAt: now})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrExists
+		}
+		s := &state{e: e, tx: tx, cat: cat, sub: sub, accounts: map[string]*budget.Account{budget.BandBudget: a}, dirty: map[string]bool{budget.BandBudget: true}, now: now}
+		return s.save()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sub, nil
+}
+
+// Record charges counted usage (an email, a minute, a lookup). A repeated key is ignored.
+func (e *Engine) Record(ctx context.Context, ws, product, sku string, qty int64, key string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		it, err := s.item(sku)
+		if err != nil {
+			return err
+		}
+		a := s.account(it)
+		if a == nil {
+			return nil // an add-on that is off counts nothing; Check refuses its use
+		}
+		before := a.Spent()
+		ev, err := a.Record(s.cat, it, qty, s.now)
+		if err != nil {
+			return err
+		}
+		ok, err := s.ledger(a, "record", sku, "", qty, a.Spent()-before, key)
+		if err != nil || !ok {
+			if !ok {
+				return errDuplicate
+			}
+			return err
+		}
+		s.emit(ev...)
+		return nil
+	})
+}
+
+var errDuplicate = errors.New("duplicate")
+
+// Reserve holds qty of a reserved item (seats, packs, storage on hand) from now.
+func (e *Engine) Reserve(ctx context.Context, ws, product, sku string, qty int64, key string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		it, err := s.item(sku)
+		if err != nil {
+			return err
+		}
+		a := s.account(it)
+		if a == nil {
+			return nil
+		}
+		before := a.Spent()
+		ev, err := a.Reserve(s.cat, it, qty, s.now)
+		if err != nil {
+			return err
+		}
+		if ok, err := s.ledger(a, "reserve", sku, "", qty, a.Spent()-before, key); err != nil || !ok {
+			if !ok {
+				return errDuplicate
+			}
+			return err
+		}
+		s.emit(ev...)
+		return nil
+	})
+}
+
+// Release lowers what is held of sku from the next month on.
+func (e *Engine) Release(ctx context.Context, ws, product, sku string, qty int64) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		it, err := s.item(sku)
+		if err != nil {
+			return err
+		}
+		if a := s.account(it); a != nil {
+			a.Release(sku, qty)
+			_, err = s.ledger(a, "release", sku, "", qty, 0, "")
+		}
+		return err
+	})
+}
+
+// Start begins accruing an hourly item for entity.
+func (e *Engine) Start(ctx context.Context, ws, product, entity, sku string, qty int64) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		it, err := s.item(sku)
+		if err != nil {
+			return err
+		}
+		a := s.account(it)
+		if a == nil {
+			return nil
+		}
+		ev, err := a.Start(s.cat, entity, it, qty, s.now)
+		if err != nil {
+			return err
+		}
+		s.emit(ev...)
+		_, err = s.ledger(a, "start", sku, entity, qty, 0, "")
+		return err
+	})
+}
+
+// Stop accrues entity to now and stops it, in whichever budget runs it.
+func (e *Engine) Stop(ctx context.Context, ws, product, entity string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		for _, a := range s.accounts {
+			if r, ok := a.Running[entity]; ok {
+				before := a.Spent()
+				s.emit(a.Stop(s.cat, entity, s.now)...)
+				_, err := s.ledger(a, "stop", r.SKU, entity, r.Qty, a.Spent()-before, "")
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Check says whether qty of sku may start or be used now (BG-10). An item of an add-on that is
+// off is refused with reason "addon_off"; anything on an ending account with "account_halted".
+func (e *Engine) Check(ctx context.Context, ws, product, sku string, qty int64) (budget.Decision, error) {
+	var d budget.Decision
+	err := e.do(ctx, ws, product, func(s *state) error {
+		it, err := s.item(sku)
+		if err != nil {
+			return err
+		}
+		if s.sub.State == budget.StateHalted {
+			d = budget.Decision{Reason: "account_halted"}
+			return nil
+		}
+		a := s.account(it)
+		if a == nil {
+			d = budget.Decision{Reason: "addon_off"}
+			return nil
+		}
+		d = a.Check(s.cat, it, qty, s.now)
+		return nil
+	})
+	return d, err
+}
+
+// AddCard records a card. A trial converts: its account becomes the band prorated for the
+// rest of the month, charged now (EvChargeDue, reason conversion).
+func (e *Engine) AddCard(ctx context.Context, ws, product string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		wasTrial := s.sub.State == budget.StateTrial || (s.sub.State == budget.StateHalted && s.sub.Cause == budget.CauseTrialEnded)
+		ev, err := s.sub.AddCard(s.now)
+		if err != nil {
+			return err
+		}
+		s.emit(ev...)
+		if !wasTrial {
+			return nil
+		}
+		band, ok := s.cat.Band(s.sub.BandKey)
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrUnknownBand, s.sub.BandKey)
+		}
+		old := s.accounts[budget.BandBudget]
+		if old == nil { // halted past its month: start this one
+			if old, err = budget.Open(s.cat, ws, band, "", budget.PolicyHalt, true, s.now); err != nil {
+				return err
+			}
+		}
+		a, ev, err := old.Convert(s.cat, band, s.now)
+		if err != nil {
+			return err
+		}
+		s.accounts[budget.BandBudget], s.dirty[budget.BandBudget] = a, true
+		s.emit(ev...)
+		s.charge(a, a.Amount, budget.ChargeConversion, a.Period, s.now)
+		return nil
+	})
+}
+
+// Upgrade moves to a bigger band now (BG-13). In a trial it changes the band only (the trial
+// cap stays); otherwise it charges the difference for the rest of the month.
+func (e *Engine) Upgrade(ctx context.Context, ws, product, bandKey string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		band, ok := s.cat.Band(bandKey)
+		if !ok || band.Budget != budget.BandBudget || band.Hidden {
+			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+		}
+		a := s.accounts[budget.BandBudget]
+		if a == nil {
+			return ErrNoSubscription
+		}
+		if s.sub.State == budget.StateTrial {
+			amount, ok := band.AmountIn(a.Currency, s.cat.Currency)
+			if !ok || amount <= a.BandAmount {
+				return fmt.Errorf("%w: %s is not bigger than %s", budget.ErrInvalid, bandKey, a.BandKey)
+			}
+			s.sub.BandKey, a.BandKey, a.BandAmount = band.Key, band.Key, amount
+			return nil
+		}
+		charge, ev, err := a.Upgrade(s.cat, band, s.now)
+		if err != nil {
+			return err
+		}
+		s.sub.BandKey, s.sub.NextBandKey = band.Key, ""
+		s.emit(ev...)
+		s.charge(a, charge, budget.ChargeUpgrade, band.Key+"@"+s.now.Format(time.RFC3339), s.now)
+		return nil
+	})
+}
+
+// Downgrade sets a smaller band from the next month (BG-13).
+func (e *Engine) Downgrade(ctx context.Context, ws, product, bandKey string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		band, ok := s.cat.Band(bandKey)
+		cur, _ := s.cat.Band(s.sub.BandKey)
+		if !ok || band.Budget != budget.BandBudget || band.Hidden {
+			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+		}
+		if band.Amount >= cur.Amount {
+			return fmt.Errorf("%w: %s is not smaller than %s", budget.ErrInvalid, bandKey, cur.Key)
+		}
+		s.sub.Downgrade(band)
+		return nil
+	})
+}
+
+// SetPolicy sets what happens at 100% and the alert thresholds (nil keeps them) for a budget.
+func (e *Engine) SetPolicy(ctx context.Context, ws, product, budgetName string, policy budget.Policy, thresholds []int) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		a := s.accounts[budgetName]
+		if a == nil {
+			return ErrNoSubscription
+		}
+		if policy != budget.PolicyHalt && policy != budget.PolicyContinue {
+			return fmt.Errorf("%w: unknown policy %q", budget.ErrInvalid, policy)
+		}
+		a.Policy = policy
+		if thresholds != nil {
+			a.Thresholds = thresholds
+		}
+		return nil
+	})
+}
+
+// AddonOn turns on an add-on budget (the Envelope Assistant, BG-28): it needs a card, and its
+// band prorated for the rest of the month is charged now.
+func (e *Engine) AddonOn(ctx context.Context, ws, product, bandKey string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		band, ok := s.cat.Band(bandKey)
+		if !ok || band.Budget == budget.BandBudget {
+			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+		}
+		if !s.sub.Card || s.sub.State != budget.StateActive {
+			return ErrCardRequired
+		}
+		if s.sub.Addons == nil {
+			s.sub.Addons = map[string]string{}
+		}
+		s.sub.Addons[band.Budget] = band.Key
+		if cur := s.accounts[band.Budget]; cur != nil {
+			if cur.BandKey == band.Key {
+				return nil
+			}
+			charge, ev, err := cur.Upgrade(s.cat, band, s.now)
+			if err != nil { // smaller: from next month
+				return nil
+			}
+			s.emit(ev...)
+			s.charge(cur, charge, budget.ChargeAddon, band.Key+"@"+s.now.Format(time.RFC3339), s.now)
+			return nil
+		}
+		a, err := budget.Open(s.cat, ws, band, s.accounts[budget.BandBudget].Currency, budget.PolicyHalt, false, s.now)
+		if err != nil {
+			return err
+		}
+		a.Amount = budget.Prorate(a.BandAmount, s.now)
+		s.accounts[band.Budget], s.dirty[band.Budget] = a, true
+		s.charge(a, a.Amount, budget.ChargeAddon, a.Period, s.now)
+		return nil
+	})
+}
+
+// AddonOff turns an add-on off from the next month; this month's budget stays usable.
+func (e *Engine) AddonOff(ctx context.Context, ws, product, budgetName string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		delete(s.sub.Addons, budgetName)
+		return nil
+	})
+}
+
+// RenewalFailed records a failed renewal charge: 7 days of grace (BG-17).
+func (e *Engine) RenewalFailed(ctx context.Context, ws, product string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		ev, err := s.sub.RenewalFailed(s.now)
+		s.emit(ev...)
+		return err
+	})
+}
+
+// Paid records a charge that settled: grace, or a halt for a failed payment, ends.
+func (e *Engine) Paid(ctx context.Context, ws, product string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		ev, err := s.sub.Paid(s.now)
+		s.emit(ev...)
+		return err
+	})
+}
+
+// Summary is a workspace's product as its billing screen shows it.
+type Summary struct {
+	Subscription *budget.Subscription       `json:"subscription"`
+	Accounts     map[string]*budget.Account `json:"accounts"`
+	Forecast     map[string]int64           `json:"forecast"`
+}
+
+// Get is ws's product, rolled over and accrued to now.
+func (e *Engine) Get(ctx context.Context, ws, product string) (*Summary, error) {
+	var out *Summary
+	err := e.do(ctx, ws, product, func(s *state) error {
+		out = &Summary{Subscription: s.sub, Accounts: s.accounts, Forecast: map[string]int64{}}
+		for n, a := range s.accounts {
+			out.Forecast[n] = a.Forecast(s.now)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// Tick moves every subscription along (trial reminders and ends, grace, notices, deletion)
+// and rolls every account over and accrues it to now. The host runs it often (every few
+// minutes); each workspace is its own transaction.
+func (e *Engine) Tick(ctx context.Context) error {
+	var keys []struct{ WorkspaceID, Product string }
+	if err := e.db.WithContext(ctx).Model(&subRow{}).Where("state <> ?", string(budget.StateDeleted)).Select("workspace_id, product").Scan(&keys).Error; err != nil {
+		return err
+	}
+	var errs []error
+	for _, k := range keys {
+		if _, ok := e.catalogs[k.Product]; !ok {
+			continue
+		}
+		err := e.do(ctx, k.WorkspaceID, k.Product, func(s *state) error {
+			s.emit(s.sub.Tick(s.now)...)
+			return nil
+		})
+		if err != nil && !errors.Is(err, ErrDeleted) {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", k.WorkspaceID, k.Product, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Unpublished is up to limit events not yet marked published, oldest first.
+func (e *Engine) Unpublished(ctx context.Context, limit int) ([]EventRow, error) {
+	var rows []EventRow
+	err := e.db.WithContext(ctx).Where("published_at IS NULL").Order("id").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// MarkPublished marks events published.
+func (e *Engine) MarkPublished(ctx context.Context, ids ...int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return e.db.WithContext(ctx).Model(&EventRow{}).Where("id IN ?", ids).Update("published_at", e.now().UTC()).Error
+}
+
+// Invoices are ws's closed months for product, newest first, at most limit (0 is 24).
+func (e *Engine) Invoices(ctx context.Context, ws, product string, limit int) ([]budget.Invoice, error) {
+	if _, err := e.Catalog(product); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 24
+	}
+	var rows []invoiceRow
+	if err := e.db.WithContext(ctx).Where("workspace_id = ? AND product = ?", ws, product).Order("period DESC, budget").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]budget.Invoice, 0, len(rows))
+	for _, r := range rows {
+		var inv budget.Invoice
+		if err := json.Unmarshal(r.Data, &inv); err != nil {
+			return nil, fmt.Errorf("invoice %s/%s/%s: %w", r.Product, r.Budget, r.Period, err)
+		}
+		out = append(out, inv)
+	}
+	return out, nil
+}
+
+// Event is the stored event as the budget package describes it.
+func (r EventRow) Event() budget.Event {
+	ev := budget.Event{Type: r.Type, Workspace: r.WorkspaceID, Product: r.Product, Budget: r.Budget, At: r.At}
+	if len(r.Payload) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(r.Payload))
+		dec.UseNumber()
+		if dec.Decode(&ev.Data) == nil {
+			for k, v := range ev.Data {
+				ev.Data[k] = number(v)
+			}
+		}
+	}
+	return ev
+}
+
+// number turns a stored whole number back into the int64 the event was made with (amounts,
+// steps); other numbers become float64.
+func number(v any) any {
+	n, ok := v.(json.Number)
+	if !ok {
+		return v
+	}
+	if i, err := n.Int64(); err == nil {
+		return i
+	}
+	f, _ := n.Float64()
+	return f
+}
+
+// Relay hands up to limit unpublished events to fn, oldest first, and marks each one published
+// once fn returns nil. It stops at the first error, so an event is never skipped; fn may see an
+// event again after a crash and must be idempotent (charges carry a "key" for that). It returns
+// how many events were published. Hosts that set no Publisher run it on a timer.
+func (e *Engine) Relay(ctx context.Context, limit int, fn func(budget.Event) error) (int, error) {
+	rows, err := e.Unpublished(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range rows {
+		if err := fn(r.Event()); err != nil {
+			return n, fmt.Errorf("event %d (%s): %w", r.ID, r.Type, err)
+		}
+		if err := e.MarkPublished(ctx, r.ID); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+var _ budget.Meter = (*Engine)(nil)

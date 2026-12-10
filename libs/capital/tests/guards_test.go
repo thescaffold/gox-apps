@@ -7,6 +7,7 @@ import (
 	"github.com/awesome-goose/goose/types"
 	"github.com/thescaffold/gox-apps/libs/capital/app"
 	capitalaccount "github.com/thescaffold/gox-apps/libs/capital/app/account"
+	capitalbudgets "github.com/thescaffold/gox-apps/libs/capital/app/budgets"
 	capitalpayment "github.com/thescaffold/gox-apps/libs/capital/app/payment"
 	capitalpaymentlog "github.com/thescaffold/gox-apps/libs/capital/app/paymentlog"
 	capitalplan "github.com/thescaffold/gox-apps/libs/capital/app/plan"
@@ -113,19 +114,19 @@ func keys(m map[string]string) []string {
 func TestAppRoutesGuards(t *testing.T) {
 	got := guards(t, app.ROUTES.(routed))
 	want := map[string]string{
-		"GET / GetHello":                                "public",
-		"GET /providers GetProviders":                   "public",
-		"GET /debt Debt":                                "caller",
-		"GET /accrual Accrual":                          "caller",
-		"GET /status Status":                            "caller",
-		"GET /user-plan UserPlan":                       "caller",
-		"POST /default-provider GetDefaultProvider":     "caller",
-		"POST /init Init":                               "caller",
-		"POST /pay Pay":                                 "caller",
+		"GET / GetHello":                                 "public",
+		"GET /providers GetProviders":                    "public",
+		"GET /debt Debt":                                 "caller",
+		"GET /accrual Accrual":                           "caller",
+		"GET /status Status":                             "caller",
+		"GET /user-plan UserPlan":                        "caller",
+		"POST /default-provider GetDefaultProvider":      "caller",
+		"POST /init Init":                                "caller",
+		"POST /pay Pay":                                  "caller",
 		"POST /user-plan/compute-upgrade ComputeUpgrade": "caller",
-		"POST /verify/:type Verify":                     "caller",
-		"GET /:type/reference/:reference Reference":     "caller",
-		"POST /:type/charge/:providerId Charge":         "caller",
+		"POST /verify/:type Verify":                      "caller",
+		"GET /:type/reference/:reference Reference":      "caller",
+		"POST /:type/charge/:providerId Charge":          "caller",
 		// these name the user in the body: another service or an admin only
 		"POST /usage/start UsageStart":       "internal",
 		"POST /usage/update UsageUpdate":     "internal",
@@ -204,5 +205,39 @@ func TestFlagsModuleIsServicesOnly(t *testing.T) {
 		if _, whole := m.(*flagsapp.FlagModule); whole {
 			t.Fatal("capital imports the flags FlagModule whole, serving its CRUD under /apps/capital/flag")
 		}
+	}
+}
+
+// Budgets: prices are public, a workspace's billing is its caller's, costs and margins are
+// staff only, and usage comes only from products' services.
+func TestBudgetRoutesGuards(t *testing.T) {
+	got := guards(t, capitalbudgets.ROUTES.(routed))
+	want := map[string]string{
+		"GET /budget/catalog Catalog":                        "public",
+		"GET /budget Summary":                                "caller",
+		"GET /budget/invoices Invoices":                      "caller",
+		"POST /budget/check Check":                           "caller",
+		"POST /budget/subscribe Subscribe":                   "caller",
+		"POST /budget/upgrade Upgrade":                       "caller",
+		"POST /budget/downgrade Downgrade":                   "caller",
+		"PUT /budget/policy SetPolicy":                       "caller",
+		"POST /budget/addons AddonOn":                        "caller",
+		"DELETE /budget/addons/:budget AddonOff":             "caller",
+		"GET /budget/admin/catalog StaffCatalog":             "admin",
+		"GET /budget/admin/workspaces/:workspace Workspace":  "admin",
+		"POST /budget/internal/record Record":                "internal",
+		"POST /budget/internal/reserve Reserve":              "internal",
+		"POST /budget/internal/release Release":              "internal",
+		"POST /budget/internal/start Start":                  "internal",
+		"POST /budget/internal/stop Stop":                    "internal",
+		"POST /budget/internal/check InternalCheck":          "internal",
+		"POST /budget/internal/card Card":                    "internal",
+		"POST /budget/internal/renewal-failed RenewalFailed": "internal",
+		"POST /budget/internal/paid Paid":                    "internal",
+		"POST /budget/internal/tick Tick":                    "internal",
+	}
+	expectGuards(t, got, want)
+	if len(got) != len(want) {
+		t.Errorf("budget has %d routes, the test knows %d: %v", len(got), len(want), keys(got))
 	}
 }

@@ -1,0 +1,191 @@
+package budget
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// State is where a workspace's subscription is in its life (§5).
+type State string
+
+const (
+	StateTrial   State = "trial"
+	StateActive  State = "active"
+	StateGrace   State = "grace"
+	StateHalted  State = "halted" // the account is ending: nothing runs, data is kept
+	StateDeleted State = "deleted"
+)
+
+// Causes of StateHalted.
+const (
+	CauseTrialEnded    = "trial_ended"    // no card on the trial's last day (BG-11)
+	CausePaymentFailed = "payment_failed" // the renewal charge failed through the grace (BG-17)
+)
+
+// Lifecycle timings (BG-11, BG-17, BG-18).
+const (
+	TrialDays         = 14
+	GraceDays         = 7
+	TrialDeleteDays   = 14 // after a trial halts
+	PaymentDeleteDays = 7  // after a failed payment halts
+)
+
+// TrialReminders are the days before a trial ends when the workspace is asked for a card.
+var TrialReminders = []int{3, 1}
+
+// DeleteNotices are the days before deletion when the workspace is warned (and at the halt).
+var DeleteNotices = []int{3, 1}
+
+const day = 24 * time.Hour
+
+// Subscription is a workspace's place in the lifecycle for one product.
+type Subscription struct {
+	Workspace string `json:"workspace"`
+	Product   string `json:"product"`
+	BandKey   string `json:"bandKey"`
+	// NextBandKey is a downgrade waiting for renewal (BG-13).
+	NextBandKey string `json:"nextBandKey,omitempty"`
+	State       State  `json:"state"`
+	Card        bool   `json:"card"`
+	// Addons are the add-on budgets turned on, by budget name, with their band key (BG-28).
+	Addons map[string]string `json:"addons,omitempty"`
+
+	TrialEnds time.Time `json:"trialEnds,omitempty"`
+	GraceEnds time.Time `json:"graceEnds,omitempty"`
+	HaltedAt  time.Time `json:"haltedAt,omitempty"`
+	DeleteAt  time.Time `json:"deleteAt,omitempty"`
+	Cause     string    `json:"cause,omitempty"`
+
+	// Sent keeps the reminders and notices already sent, so each goes once.
+	Sent map[string]bool `json:"sent,omitempty"`
+}
+
+// ErrState: the change doesn't apply in the subscription's state.
+var ErrState = errors.New("budget: not possible in this state")
+
+// StartTrial begins band's 14-day trial without a card. A free band needs no trial: it starts
+// active.
+func StartTrial(ws, product string, band Band, now time.Time) *Subscription {
+	s := &Subscription{Workspace: ws, Product: product, BandKey: band.Key}
+	if band.Amount == 0 {
+		s.State = StateActive
+		return s
+	}
+	s.State, s.TrialEnds = StateTrial, now.UTC().Add(TrialDays*day)
+	return s
+}
+
+func (s *Subscription) event(typ string, now time.Time, data map[string]any) Event {
+	return Event{Type: typ, Workspace: s.Workspace, Product: s.Product, At: now.UTC(), Data: data}
+}
+
+func (s *Subscription) once(key string) bool {
+	if s.Sent[key] {
+		return false
+	}
+	if s.Sent == nil {
+		s.Sent = map[string]bool{}
+	}
+	s.Sent[key] = true
+	return true
+}
+
+// AddCard records a card. A trial, or an account halted at its trial's end and not yet
+// deleted, becomes active: the host charges the rest of the month (Prorate of the band) and
+// opens the month's budget without the trial cap.
+func (s *Subscription) AddCard(now time.Time) ([]Event, error) {
+	s.Card = true
+	switch {
+	case s.State == StateTrial:
+	case s.State == StateHalted && s.Cause == CauseTrialEnded:
+	default:
+		return nil, nil
+	}
+	wasHalted := s.State == StateHalted
+	s.State, s.TrialEnds, s.HaltedAt, s.DeleteAt, s.Cause, s.Sent = StateActive, time.Time{}, time.Time{}, time.Time{}, "", nil
+	out := []Event{s.event(EvTrialConverted, now, map[string]any{"band": s.BandKey})}
+	if wasHalted {
+		out = append(out, s.event(EvSubscriptionResumed, now, map[string]any{"reason": "card"}))
+	}
+	return out, nil
+}
+
+// RenewalFailed records a renewal charge that failed: an active subscription enters the
+// 7-day grace, during which everything keeps running and the host retries (BG-17).
+func (s *Subscription) RenewalFailed(now time.Time) ([]Event, error) {
+	switch s.State {
+	case StateGrace:
+		return nil, nil
+	case StateActive:
+	default:
+		return nil, fmt.Errorf("%w: renewal failed in %s", ErrState, s.State)
+	}
+	s.State, s.GraceEnds = StateGrace, now.UTC().Add(GraceDays*day)
+	return []Event{s.event(EvGraceStarted, now, map[string]any{"graceEnds": s.GraceEnds})}, nil
+}
+
+// Paid records a charge that settled: a subscription in grace, or halted for a failed payment
+// and not yet deleted, is active again.
+func (s *Subscription) Paid(now time.Time) ([]Event, error) {
+	switch {
+	case s.State == StateGrace:
+	case s.State == StateHalted && s.Cause == CausePaymentFailed:
+	default:
+		return nil, nil
+	}
+	s.State, s.GraceEnds, s.HaltedAt, s.DeleteAt, s.Cause, s.Sent = StateActive, time.Time{}, time.Time{}, time.Time{}, "", nil
+	return []Event{s.event(EvSubscriptionResumed, now, map[string]any{"reason": "paid"})}, nil
+}
+
+// Downgrade sets a smaller band for the next renewal (BG-13); Renewed applies it.
+func (s *Subscription) Downgrade(band Band) { s.NextBandKey = band.Key }
+
+// Renewed applies a waiting downgrade at the start of a month and returns the band key the
+// new month runs on.
+func (s *Subscription) Renewed() string {
+	if s.NextBandKey != "" {
+		s.BandKey, s.NextBandKey = s.NextBandKey, ""
+	}
+	return s.BandKey
+}
+
+// Tick moves the subscription along at now: trial reminders, the trial's end, the grace's end,
+// notices before deletion and deletion itself. The host runs it often (hourly is plenty).
+func (s *Subscription) Tick(now time.Time) []Event {
+	now = now.UTC()
+	var out []Event
+	switch s.State {
+	case StateTrial:
+		for _, d := range TrialReminders {
+			if !now.Before(s.TrialEnds.Add(-time.Duration(d)*day)) && now.Before(s.TrialEnds) && s.once(fmt.Sprintf("trial-%d", d)) {
+				out = append(out, s.event(EvTrialReminder, now, map[string]any{"daysLeft": d, "trialEnds": s.TrialEnds}))
+			}
+		}
+		if !now.Before(s.TrialEnds) && !s.Card {
+			out = append(out, s.haltAccount(CauseTrialEnded, s.TrialEnds, TrialDeleteDays, now))
+		}
+	case StateGrace:
+		if !now.Before(s.GraceEnds) {
+			out = append(out, s.haltAccount(CausePaymentFailed, s.GraceEnds, PaymentDeleteDays, now))
+		}
+	}
+	if s.State == StateHalted {
+		for _, d := range DeleteNotices {
+			if !now.Before(s.DeleteAt.Add(-time.Duration(d)*day)) && now.Before(s.DeleteAt) && s.once(fmt.Sprintf("delete-%d", d)) {
+				out = append(out, s.event(EvDeleting, now, map[string]any{"daysLeft": d, "deleteAt": s.DeleteAt}))
+			}
+		}
+		if !now.Before(s.DeleteAt) {
+			s.State = StateDeleted
+			out = append(out, s.event(EvDeleted, now, map[string]any{"cause": s.Cause}))
+		}
+	}
+	return out
+}
+
+func (s *Subscription) haltAccount(cause string, at time.Time, deleteDays int, now time.Time) Event {
+	s.State, s.Cause, s.HaltedAt, s.DeleteAt = StateHalted, cause, at, at.Add(time.Duration(deleteDays)*day)
+	s.once("halted")
+	return s.event(EvSubscriptionHalted, now, map[string]any{"cause": cause, "deleteAt": s.DeleteAt})
+}

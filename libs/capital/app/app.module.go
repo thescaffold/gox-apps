@@ -5,6 +5,7 @@ import (
 	"github.com/awesome-goose/goose/modules/sql"
 	"github.com/awesome-goose/goose/types"
 	capitalaccount "github.com/thescaffold/gox-apps/libs/capital/app/account"
+	capitalbudgets "github.com/thescaffold/gox-apps/libs/capital/app/budgets"
 	capitalpayment "github.com/thescaffold/gox-apps/libs/capital/app/payment"
 	capitalpaymentlog "github.com/thescaffold/gox-apps/libs/capital/app/paymentlog"
 	capitalplan "github.com/thescaffold/gox-apps/libs/capital/app/plan"
@@ -34,6 +35,7 @@ var Migrations = []sql.Migration{
 	&migrations.CreateCapitalUsages{},
 	&migrations.CreateCapitalVoucherTypes{},
 	&migrations.CreateCapitalVouchers{},
+	&migrations.CreateCapitalBudgets{},
 }
 
 type AppModule struct{}
@@ -58,6 +60,7 @@ func (m *AppModule) Imports() []types.Module {
 		&capitalvouchertype.VoucherTypeModule{},
 		&capitalvoucher.VoucherModule{},
 		&capitalwallet.WalletModule{},
+		&capitalbudgets.BudgetModule{},
 		// Services only: importing the module whole would also serve the queue's
 		// API (GET / -> Pop, queue/job/log CRUD) under this app's prefix.
 		router.Silent(&queueapp.AppModule{}),

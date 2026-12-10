@@ -96,7 +96,22 @@ The pricing and billing engine shared by Origine, Envelope and Octopus. The desi
   - Notices 3 days and 1 day before deletion; `AddCard` and `Paid` resume.
 - **Money and quantities** are int64 micro-units (`Micro`, `Dollars`, `Units`), so sub-cent prices and fractional hours stay exact.
 
-Still to come: storage for accounts, subscriptions and the ledger in capital's tables; the Goose module and its routes (staff-only catalogue CRUD); and a client package for products.
+**`budget/engine`** keeps all of this in Postgres (`migrations.CreateCapitalBudgets`):
+- **Tables:** one subscription per workspace and product; one account per budget and month; an append-only ledger with idempotency keys; closed months; and events.
+- **Locking:** every change locks the workspace's subscription row, so concurrent usage adds up exactly.
+- **Operations:**
+  - `Subscribe` (hidden bands only with `AllowHidden`);
+  - `Record`, `Reserve`, `Release`, `Start`, `Stop`, `Check`;
+  - `AddCard` (a trial converts and is charged the rest of the month);
+  - `Upgrade` now, `Downgrade` at renewal, `SetPolicy`;
+  - `AddonOn` and `AddonOff` (needs a card);
+  - `RenewalFailed`, `Paid`, `Get`;
+  - `Tick`, which closes and renews months and moves the lifecycle along.
+- **Events:** each one is stored in `CapitalBudgetEvents` (`Unpublished`, `MarkPublished`) and, optionally, handed to a `Publisher` in its transaction.
+- **Charging:** the host charges cards on `budget.charge.due`. Its reasons are renewal, upgrade, conversion, addon, overage and overage_close, and each carries an idempotency key.
+- **Tests:** they need `CAPITAL_TEST_DB_URL`.
+
+Still to come: the Goose module and its routes (a staff-only catalogue view, the workspace's billing summary) and a client package for products.
 
 ## Development
 

@@ -75,6 +75,9 @@ type Account struct {
 	GroupCaps map[string]int64   `json:"groupCaps,omitempty"` // trial caps by group
 	GroupUsed map[string]int64   `json:"groupUsed,omitempty"`
 	Running   map[string]Running `json:"running,omitempty"` // by entity id
+	// Held is what is reserved and held (seats, packs, storage on hand), by SKU, micro: renewal
+	// and a trial's conversion reserve it again.
+	Held map[string]int64 `json:"held,omitempty"`
 
 	Crossed      map[int]bool    `json:"crossed,omitempty"`
 	Forecasted   bool            `json:"forecasted,omitempty"`
@@ -184,11 +187,76 @@ func (a *Account) Reserve(cat *Catalog, it Item, qty int64, now time.Time) ([]Ev
 	if err != nil {
 		return nil, err
 	}
+	if a.Held == nil {
+		a.Held = map[string]int64{}
+	}
+	a.Held[it.SKU] += qty
 	qty = a.useIncluded(it.SKU, qty)
 	cost := Prorate(Cost(price, qty), now)
 	a.Reserved += cost
 	a.addLine(it.SKU, cost)
 	return a.evaluate(now), nil
+}
+
+// Release lowers what is held of sku (a seat removed, storage deleted) from the next month on:
+// what was reserved for this month is not refunded.
+func (a *Account) Release(sku string, qty int64) {
+	if left := a.Held[sku] - qty; left > 0 {
+		a.Held[sku] = left
+	} else {
+		delete(a.Held, sku)
+	}
+}
+
+// reserveHeld reserves held into a from now (renewal, conversion).
+func (a *Account) reserveHeld(cat *Catalog, held map[string]int64, now time.Time) ([]Event, error) {
+	skus := make([]string, 0, len(held))
+	for sku := range held {
+		skus = append(skus, sku)
+	}
+	sort.Strings(skus)
+	var out []Event
+	for _, sku := range skus {
+		it, ok := cat.Item(sku, now)
+		if !ok {
+			continue // withdrawn from the catalogue: no longer held
+		}
+		ev, err := a.Reserve(cat, it, held[sku], now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev...)
+	}
+	return out, nil
+}
+
+// Convert turns a trial's account into a paid one when a card is added (BG-11): from now to
+// the month's end the budget is the band prorated (what the host charges), the trial's own
+// spending is not carried over, running items carry on from now and held items are reserved
+// for the rest of the month.
+func (a *Account) Convert(cat *Catalog, band Band, now time.Time) (*Account, []Event, error) {
+	a.Accrue(cat, now)
+	next, err := Open(cat, a.Workspace, band, a.Currency, a.Policy, false, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	next.Amount = Prorate(next.BandAmount, now)
+	next.StepBP, next.OverageCap, next.Thresholds = a.StepBP, a.OverageCap, a.Thresholds
+	for id, r := range a.Running {
+		if next.Running == nil {
+			next.Running = map[string]Running{}
+		}
+		r.Since = now.UTC()
+		next.Running[id] = r
+	}
+	out, err := next.reserveHeld(cat, a.Held, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	if a.Halted || len(a.GroupHalted) > 0 {
+		out = append([]Event{next.event(EvResumed, now, map[string]any{"reason": "card"})}, out...)
+	}
+	return next, out, nil
 }
 
 // Record charges counted usage after it happened (emails, minutes, lookups, credits), and
@@ -562,6 +630,11 @@ func (a *Account) Renew(cat *Catalog, band Band, now time.Time) (*Account, []Eve
 	if a.Halted || len(a.GroupHalted) > 0 {
 		out = append(out, next.event(EvResumed, now, map[string]any{"reason": "renewal"}))
 	}
+	held, err := next.reserveHeld(cat, a.Held, start)
+	if err != nil {
+		return nil, nil, err
+	}
+	out = append(out, held...)
 	return next, append(out, next.Accrue(cat, now)...), nil
 }
 

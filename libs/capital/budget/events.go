@@ -32,6 +32,24 @@ const (
 	EvDeleting = "budget.deleting"
 	// EvDeleted: the host deletes the workspace's data now (its OnDelete handlers).
 	EvDeleted = "budget.deleted"
+
+	// EvChargeDue: the host charges the workspace's card now. Data "amount", "currency",
+	// "reason": renewal, upgrade, conversion, addon, overage (a step) or overage_close (the
+	// month's last), and "key", an idempotency key for the provider. A renewal that fails is
+	// reported back with RenewalFailed (BG-17).
+	EvChargeDue = "budget.charge.due"
+	// EvInvoice: a month was closed; Data "invoice" (Invoice).
+	EvInvoice = "budget.invoice"
+)
+
+// Charge reasons on EvChargeDue.
+const (
+	ChargeRenewal      = "renewal"
+	ChargeUpgrade      = "upgrade"
+	ChargeConversion   = "conversion"
+	ChargeAddon        = "addon"
+	ChargeOverage      = "overage"
+	ChargeOverageClose = "overage_close"
 )
 
 // Event is something the host must record and act on.

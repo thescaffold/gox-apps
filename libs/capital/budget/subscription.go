@@ -48,6 +48,8 @@ type Subscription struct {
 	NextBandKey string `json:"nextBandKey,omitempty"`
 	State       State  `json:"state"`
 	Card        bool   `json:"card"`
+	// Addons are the add-on budgets turned on, by budget name, with their band key (BG-28).
+	Addons map[string]string `json:"addons,omitempty"`
 
 	TrialEnds time.Time `json:"trialEnds,omitempty"`
 	GraceEnds time.Time `json:"graceEnds,omitempty"`

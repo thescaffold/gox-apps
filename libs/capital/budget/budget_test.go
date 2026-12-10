@@ -373,6 +373,50 @@ func TestRenew(t *testing.T) {
 	}
 }
 
+// Held items are reserved again at renewal, in full, less what was released.
+func TestHeldAtRenewal(t *testing.T) {
+	cat := origine()
+	a := mustOpen(t, cat, "o-50", PolicyHalt, false, dec1)
+	a.Reserve(cat, item(t, cat, "seat"), Units(3), dec1)
+	a.Reserve(cat, item(t, cat, "storage"), Units(10), dec1)
+	a.Release("seat", Units(1))
+	jan1 := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	next, _, err := a.Renew(cat, mustBand(t, cat, "o-50"), jan1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near(t, "January reserved", next.Reserved, 24+2)
+	if next.Held["seat"] != Units(2) || next.Held["storage"] != Units(10) {
+		t.Errorf("held %v", next.Held)
+	}
+}
+
+// BG-11: a card mid-month gives the band prorated, without the trial's spending, and keeps
+// what runs and what is held.
+func TestConvertTrial(t *testing.T) {
+	cat := origine()
+	a := mustOpen(t, cat, "o-50", PolicyContinue, true, dec1)
+	a.Reserve(cat, item(t, cat, "seat"), Units(1), dec1)
+	a.Start(cat, "db1", item(t, cat, "db-xs"), Micro, dec1)
+	a.Record(cat, item(t, cat, "pipeline-minute"), Units(2000), dec1.Add(day)) // $12: the trial halts
+	if !a.Halted {
+		t.Fatal("trial should be halted")
+	}
+	mid := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	next, ev, err := a.Convert(cat, mustBand(t, cat, "o-50"), mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near(t, "converted budget", next.Amount, 25)
+	near(t, "seat for half a month", next.Reserved, 6)
+	if next.Trial || next.Halted || next.Used != 0 || !has(ev, EvResumed) {
+		t.Errorf("converted: %+v %v", next, types(ev))
+	}
+	if r := next.Running["db1"]; !r.Since.Equal(mid) {
+		t.Errorf("db carried from %v", r.Since)
+	}
+}
+
 func TestCurrency(t *testing.T) {
 	cat := origine()
 	a, err := Open(cat, "ws1", mustBand(t, cat, "o-10"), "NGN", PolicyHalt, false, dec1)

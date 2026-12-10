@@ -6,9 +6,9 @@ import (
 
 	"github.com/awesome-goose/goose/types"
 	capitalpayment "github.com/thescaffold/gox-apps/libs/capital/app/payment"
-	capitalproviders "github.com/thescaffold/gox-apps/libs/capital/app/provider/providers"
 	capitalplan "github.com/thescaffold/gox-apps/libs/capital/app/plan"
 	capitalplantype "github.com/thescaffold/gox-apps/libs/capital/app/plantype"
+	capitalproviders "github.com/thescaffold/gox-apps/libs/capital/app/provider/providers"
 	capitalrate "github.com/thescaffold/gox-apps/libs/capital/app/rate"
 	capitalusage "github.com/thescaffold/gox-apps/libs/capital/app/usage"
 	capitalwallet "github.com/thescaffold/gox-apps/libs/capital/app/wallet"

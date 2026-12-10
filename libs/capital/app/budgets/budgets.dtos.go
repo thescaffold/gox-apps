@@ -48,6 +48,14 @@ type PolicyDto struct {
 	Thresholds []int             `json:"thresholds"`
 }
 
+// HoldDto sets what the workspace holds of a reserved item (a pack), in whole units.
+type HoldDto struct {
+	NTX     ntxctx.NTXContext `context:"ntx"`
+	Product string            `json:"product"`
+	SKU     string            `json:"sku"`
+	Qty     int64             `json:"qty"`
+}
+
 type AddonOffDto struct {
 	NTX     ntxctx.NTXContext `context:"ntx"`
 	Product string            `form:"product"`

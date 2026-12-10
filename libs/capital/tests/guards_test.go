@@ -224,6 +224,7 @@ func TestBudgetRoutesGuards(t *testing.T) {
 		"PUT /budget/policy SetPolicy":                       "caller",
 		"POST /budget/addons AddonOn":                        "caller",
 		"DELETE /budget/addons/:budget AddonOff":             "caller",
+		"PUT /budget/holds Hold":                             "caller",
 		"GET /budget/admin/catalog StaffCatalog":             "admin",
 		"GET /budget/admin/workspaces/:workspace Workspace":  "admin",
 		"POST /budget/internal/record Record":                "internal",

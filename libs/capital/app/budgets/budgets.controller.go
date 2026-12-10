@@ -35,6 +35,10 @@ func fail(err error) types.Output {
 		return response.ErrorCode(title, msg, http.StatusConflict, "subscribed")
 	case errors.Is(err, engine.ErrDeleted):
 		return response.ErrorCode(title, msg, http.StatusGone, "deleted")
+	case errors.Is(err, ErrCardDeclined):
+		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_declined")
+	case errors.Is(err, ErrProviderUnavailable):
+		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "provider_unavailable")
 	case errors.Is(err, engine.ErrCardRequired):
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_required")
 	case errors.Is(err, budget.ErrInvalid):
@@ -353,6 +357,9 @@ func (c *BudgetController) Collect(dto *TickDto) types.Output {
 	if err != nil {
 		return response.InternalServerError(title, err.Error())
 	}
+	if db, err := c.svc.DB(); err == nil {
+		_, _ = RetryRefunds(context.Background(), db, 20) // what card checks took and could not give back at the time
+	}
 	return response.Success(res, title, "ok", nil)
 }
 
@@ -398,4 +405,61 @@ func (c *BudgetController) Tick(dto *TickDto) types.Output {
 		return fail(err)
 	}
 	return c.done(e.Tick(context.Background()))
+}
+
+// ---- the workspace's card
+
+// CardShow is the caller's workspace's card; null when it has none.
+func (c *BudgetController) CardShow(dto *SummaryDto) types.Output {
+	ctx, _, _, out := c.begin(dto.NTX, dto.Product, Read)
+	if out != nil {
+		return out
+	}
+	db, err := c.svc.DB()
+	if err != nil {
+		return fail(err)
+	}
+	card, err := ShowCard(ctx, db, dto.NTX.WorkspaceID)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(card, title, "ok", nil)
+}
+
+// CardStart opens a card check that keeps no money; the browser finishes it with the provider.
+func (c *BudgetController) CardStart(dto *CardStartDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	db, err := c.svc.DB()
+	if err != nil {
+		return fail(err)
+	}
+	setup, err := StartCard(ctx, db, e, dto.NTX, prod, *dto)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Created(setup, title, "card check opened")
+}
+
+// CardConfirm saves the card the check confirmed: a trial converts and unpaid charges are tried
+// again.
+func (c *BudgetController) CardConfirm(dto *CardConfirmDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if dto.Reference == "" {
+		return fail(fmt.Errorf("%w: reference is required", budget.ErrInvalid))
+	}
+	db, err := c.svc.DB()
+	if err != nil {
+		return fail(err)
+	}
+	card, err := ConfirmCard(ctx, db, e, dto.NTX, prod, dto.Reference)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(card, title, "card saved", nil)
 }

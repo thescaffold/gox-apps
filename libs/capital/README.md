@@ -127,6 +127,8 @@ go run github.com/thescaffold/gox-apps/libs/capital/budget/cmd/catalog catalog.j
 | `GET /budget/catalog` | public | items on sale and bands on offer; no costs, no hidden bands |
 | `GET /budget`, `GET /budget/invoices`, `POST /budget/check` | caller | the token's workspace |
 | `POST /budget/subscribe`, `/upgrade`, `/downgrade`, `PUT /budget/policy`, `POST /budget/addons`, `DELETE /budget/addons/:budget`, `PUT /budget/holds` (a pack on or off: `{product, sku, qty}`) | caller + authorizer | billing changes |
+| `GET /budget/card` | caller | the workspace's card (brand, last 4, expiry), or null |
+| `POST /budget/card/start` (`{product, currency?, email?, name?}`), `POST /budget/card/confirm` (`{product, reference}`) | caller + authorizer | save a card: see below |
 | `GET /budget/admin/catalog`, `GET /budget/admin/workspaces/:workspace` | admin | costs, fees, break-even, actual margin; any workspace |
 | `POST /budget/internal/{record,reserve,release,start,stop,check,card,renewal-failed,paid,tick}` | internal | products' services, the payment flow, a cron job |
 
@@ -147,6 +149,12 @@ The host, before it boots:
 - **Events:** `budget.charge.paid`, `budget.charge.declined` and `budget.charge.void`, for the product's emails.
 - **Routes:** `GET /budget/charges` (caller) and `POST /budget/internal/collect` (a cron job, every minute or so). The internal card hook also makes unpaid charges due again.
 - **Tax:** none is added. Stripe Tax stays off (D-284).
+
+**Saving a card** (`app/budgets`, for products with no card flow of their own):
+- **Providers:** `budgets.SetCardProviders(client, providers...)` before boot. `budgets.CardProvidersFromEnv()` reads `PAYMENTS_FAKE`, else Stripe (`STR_SECRET_KEY`, `STR_PUBLIC_KEY`) for USD and Paystack (`PSK_SECRET_KEY`, `PSK_PUBLIC_KEY`) for NGN. Give the collector the same: `collect.New(db, e, collect.AccountCards{DB: db}, client, budgets.CardProviders()...)`.
+- **Start:** `POST /budget/card/start` opens a card check that keeps no money, with the provider that takes the workspace's currency: Stripe Checkout in setup mode, or Paystack's ₦100 charge, given back on confirm. It answers with the reference, Stripe's client secret, the publishable key, `check` (`setup` or `refund`) and the amount. The check is opened on the workspace's own provider customer, so two workspaces with one billing email never share cards.
+- **Confirm:** after the provider's page, `POST /budget/card/confirm` verifies the check (only the workspace that opened it may), saves the card as the workspace's primary card where `AccountCards` finds it, converts a trial (`Engine.AddCard`) and tries unpaid charges again. A decline is `402 card_declined`; no answer from the provider is `503 provider_unavailable` (try again). Confirming twice gives the card again.
+- **Refunds:** if giving back a Paystack check fails, the card is still saved; the collect run tries the refund again.
 
 Errors come back with stable codes: `card_required` (402), `no_subscription` (404), `subscribed` (409), `state` (409), `deleted` (410), `invalid` (400), `not_configured` (503).
 

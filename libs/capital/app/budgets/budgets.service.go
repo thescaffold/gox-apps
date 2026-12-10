@@ -28,6 +28,17 @@ func (s *BudgetService) Engine() (*engine.Engine, error) {
 	return Engine(s.db.DB)
 }
 
+// DB is the app's database.
+func (s *BudgetService) DB() (*gorm.DB, error) {
+	if s.gorm != nil {
+		return s.gorm, nil
+	}
+	if s.db == nil || s.db.DB == nil {
+		return nil, ErrNotConfigured
+	}
+	return s.db.DB, nil
+}
+
 // Public is product's catalogue as customers see it: the items sold now and the bands on
 // offer. Costs, fees and margins never leave the server (their JSON tags are "-").
 func Public(c *budget.Catalog, now time.Time) *budget.Catalog {

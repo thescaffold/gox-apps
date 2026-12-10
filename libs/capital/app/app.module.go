@@ -37,6 +37,7 @@ var Migrations = []sql.Migration{
 	&migrations.CreateCapitalVouchers{},
 	&migrations.CreateCapitalBudgets{},
 	&migrations.AddCapitalBudgetCharges{},
+	&migrations.AddCapitalBudgetCardChecks{},
 }
 
 type AppModule struct{}

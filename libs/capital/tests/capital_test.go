@@ -135,7 +135,7 @@ func TestAppModule(t *testing.T) {
 type AppModuleSuite struct{ goosetest.Suite }
 
 func (s *AppModuleSuite) TestMigrations_Count() {
-	s.T.Expect(len(app.Migrations)).ToEqual(13) // 11 + CreateCapitalBudgets + AddCapitalBudgetCharges
+	s.T.Expect(len(app.Migrations)).ToEqual(14) // 11 + CreateCapitalBudgets + AddCapitalBudgetCharges + AddCapitalBudgetCardChecks
 }
 
 func (s *AppModuleSuite) TestName() {

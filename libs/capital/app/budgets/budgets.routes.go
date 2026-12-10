@@ -11,6 +11,9 @@ import (
 //	GET    /budget                              Summary        caller
 //	GET    /budget/invoices                     Invoices       caller
 //	GET    /budget/charges                      Charges        caller (needs SetCollector)
+//	GET    /budget/card                         CardShow       caller
+//	POST   /budget/card/start                   CardStart      caller (Manage; needs SetCardProviders)
+//	POST   /budget/card/confirm                 CardConfirm    caller (Manage)
 //	POST   /budget/check                        Check          caller
 //	POST   /budget/subscribe                    Subscribe      caller (Manage)
 //	POST   /budget/upgrade                      Upgrade        caller (Manage)
@@ -29,6 +32,9 @@ var ROUTES = router.ForRoutes(
 	router.Get("/budget/catalog", []any{BudgetController{}, "Catalog"}),
 	router.Get("/budget/invoices", []any{BudgetController{}, "Invoices"}, coreauth.Caller()...),
 	router.Get("/budget/charges", []any{BudgetController{}, "Charges"}, coreauth.Caller()...),
+	router.Get("/budget/card", []any{BudgetController{}, "CardShow"}, coreauth.Caller()...),
+	router.Post("/budget/card/start", []any{BudgetController{}, "CardStart"}, coreauth.Caller()...),
+	router.Post("/budget/card/confirm", []any{BudgetController{}, "CardConfirm"}, coreauth.Caller()...),
 	router.Get("/budget/admin/catalog", []any{BudgetController{}, "StaffCatalog"}, coreauth.Admin()...),
 	router.Get("/budget/admin/workspaces/:workspace", []any{BudgetController{}, "Workspace"}, coreauth.Admin()...),
 	router.Get("/budget", []any{BudgetController{}, "Summary"}, coreauth.Caller()...),

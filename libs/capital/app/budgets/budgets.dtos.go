@@ -78,3 +78,20 @@ type UsageDto struct {
 }
 
 type TickDto struct{}
+
+// CardStartDto opens a card check. Currency is for a workspace not subscribed yet (its band's
+// otherwise); Email is the billing email (the caller's otherwise).
+type CardStartDto struct {
+	NTX      ntxctx.NTXContext `context:"ntx"`
+	Product  string            `json:"product"`
+	Currency string            `json:"currency"`
+	Email    string            `json:"email"`
+	Name     string            `json:"name"`
+}
+
+// CardConfirmDto finishes the card check of Reference.
+type CardConfirmDto struct {
+	NTX       ntxctx.NTXContext `context:"ntx"`
+	Product   string            `json:"product"`
+	Reference string            `json:"reference"`
+}

@@ -3,6 +3,7 @@ package budgets
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/awesome-goose/goose/types"
@@ -311,13 +312,52 @@ func (c *BudgetController) InternalCheck(dto *UsageDto) types.Output {
 	return response.Success(d, title, "ok", nil)
 }
 
-// Card: the workspace added a card (the payment flow calls this).
+// Card: the workspace added a card (the payment flow calls this). A trial converts, and with a
+// collector the workspace's unpaid charges are tried again now.
 func (c *BudgetController) Card(dto *UsageDto) types.Output {
 	ctx, e, prod, out := c.usage(dto)
 	if out != nil {
 		return out
 	}
-	return c.done(e.AddCard(ctx, dto.Workspace, prod))
+	if err := e.AddCard(ctx, dto.Workspace, prod); err != nil {
+		return fail(err)
+	}
+	if col := currentCollector(); col != nil {
+		if _, err := col.Retry(ctx, dto.Workspace); err != nil {
+			return fail(err)
+		}
+	}
+	return c.done(nil)
+}
+
+// Collect charges what is due; a cron job calls it every minute or so.
+func (c *BudgetController) Collect(dto *TickDto) types.Output {
+	col := currentCollector()
+	if col == nil {
+		return fail(fmt.Errorf("%w: no collector (budgets.SetCollector)", ErrNotConfigured))
+	}
+	res, err := col.Run(context.Background(), 50)
+	if err != nil {
+		return response.InternalServerError(title, err.Error())
+	}
+	return response.Success(res, title, "ok", nil)
+}
+
+// Charges are the caller's workspace's charges and what became of them.
+func (c *BudgetController) Charges(dto *InvoicesDto) types.Output {
+	ctx, _, prod, out := c.begin(dto.NTX, dto.Product, Read)
+	if out != nil {
+		return out
+	}
+	col := currentCollector()
+	if col == nil {
+		return fail(fmt.Errorf("%w: no collector (budgets.SetCollector)", ErrNotConfigured))
+	}
+	ch, err := col.Charges(ctx, dto.NTX.WorkspaceID, prod, dto.Limit)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(ch, title, "ok", nil)
 }
 
 // RenewalFailed: the month's charge was declined; grace starts.

@@ -215,6 +215,7 @@ func TestBudgetRoutesGuards(t *testing.T) {
 	want := map[string]string{
 		"GET /budget/catalog Catalog":                        "public",
 		"GET /budget Summary":                                "caller",
+		"GET /budget/charges Charges":                        "caller",
 		"GET /budget/invoices Invoices":                      "caller",
 		"POST /budget/check Check":                           "caller",
 		"POST /budget/subscribe Subscribe":                   "caller",
@@ -234,6 +235,7 @@ func TestBudgetRoutesGuards(t *testing.T) {
 		"POST /budget/internal/card Card":                    "internal",
 		"POST /budget/internal/renewal-failed RenewalFailed": "internal",
 		"POST /budget/internal/paid Paid":                    "internal",
+		"POST /budget/internal/collect Collect":              "internal",
 		"POST /budget/internal/tick Tick":                    "internal",
 	}
 	expectGuards(t, got, want)

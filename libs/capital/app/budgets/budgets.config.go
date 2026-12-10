@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/thescaffold/gox-apps/libs/capital/budget"
+	"github.com/thescaffold/gox-apps/libs/capital/budget/collect"
 	"github.com/thescaffold/gox-apps/libs/capital/budget/engine"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"gorm.io/gorm"
@@ -50,6 +51,7 @@ var (
 	catalogs   = map[string]*budget.Catalog{}
 	authorizer Authorizer
 	publisher  engine.Publisher
+	collector  *collect.Collector
 	clock      = time.Now
 	built      *engine.Engine
 	builtOn    *gorm.DB
@@ -88,8 +90,39 @@ func SetAuthorizer(a Authorizer) {
 func SetPublisher(p engine.Publisher) {
 	mu.Lock()
 	defer mu.Unlock()
-	publisher = p
-	built = nil
+	publisher = p // read at each event: the engine and its collector stay as they are
+}
+
+// SetCollector sets the collector that charges what the engine says is due (budget/collect).
+// Build it on Engine(db) after Register. With one set, charges are queued in the transaction
+// that made them, a new card (POST /budget/internal/card) tries unpaid charges again, GET
+// /budget/charges lists them, and POST /budget/internal/collect runs it.
+func SetCollector(c *collect.Collector) {
+	mu.Lock()
+	defer mu.Unlock()
+	collector = c
+}
+
+func currentCollector() *collect.Collector {
+	mu.Lock()
+	defer mu.Unlock()
+	return collector
+}
+
+// publish is the engine's publisher: the collector first (charges), then the host's.
+func publish(tx *gorm.DB, ev budget.Event) error {
+	mu.Lock()
+	c, p := collector, publisher
+	mu.Unlock()
+	if c != nil {
+		if err := c.Enqueue(tx, ev); err != nil {
+			return err
+		}
+	}
+	if p != nil {
+		return p(tx, ev)
+	}
+	return nil
 }
 
 // Products are the registered products, sorted.
@@ -124,9 +157,7 @@ func Engine(db *gorm.DB) (*engine.Engine, error) {
 		return nil, err
 	}
 	e.WithClock(func() time.Time { return clock() })
-	if publisher != nil {
-		e.WithPublisher(publisher)
-	}
+	e.WithPublisher(publish)
 	built, builtOn = e, db
 	return e, nil
 }

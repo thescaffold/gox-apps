@@ -40,6 +40,12 @@ const (
 	EvChargeDue = "budget.charge.due"
 	// EvInvoice: a month was closed; Data "invoice" (Invoice).
 	EvInvoice = "budget.invoice"
+	// EvChargePaid, EvChargeDeclined and EvChargeVoid are budget/collect's outcomes for a
+	// charge: Data "amount", "currency", "reason", "key", and for a decline "code", "message"
+	// and "retryAt" (empty when no retry is left). Hosts mail the billing contacts on them.
+	EvChargePaid     = "budget.charge.paid"
+	EvChargeDeclined = "budget.charge.declined"
+	EvChargeVoid     = "budget.charge.void"
 )
 
 // Charge reasons on EvChargeDue.

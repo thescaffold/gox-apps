@@ -1,0 +1,72 @@
+package budgets
+
+import ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
+
+// Quantities are in micro-units: 1000000 is one email, one hour, one seat.
+
+type CatalogDto struct {
+	Product string `form:"product"`
+}
+
+type SummaryDto struct {
+	NTX     ntxctx.NTXContext `context:"ntx"`
+	Product string            `form:"product"`
+}
+
+type InvoicesDto struct {
+	NTX     ntxctx.NTXContext `context:"ntx"`
+	Product string            `form:"product"`
+	Limit   int               `form:"limit"`
+}
+
+type CheckDto struct {
+	NTX     ntxctx.NTXContext `context:"ntx"`
+	Product string            `json:"product"`
+	SKU     string            `json:"sku"`
+	Qty     int64             `json:"qty"`
+}
+
+type SubscribeDto struct {
+	NTX      ntxctx.NTXContext `context:"ntx"`
+	Product  string            `json:"product"`
+	Band     string            `json:"band"`
+	Currency string            `json:"currency"`
+	Policy   string            `json:"policy"`
+}
+
+type BandDto struct {
+	NTX     ntxctx.NTXContext `context:"ntx"`
+	Product string            `json:"product"`
+	Band    string            `json:"band"`
+}
+
+type PolicyDto struct {
+	NTX        ntxctx.NTXContext `context:"ntx"`
+	Product    string            `json:"product"`
+	Budget     string            `json:"budget"`
+	Policy     string            `json:"policy"`
+	Thresholds []int             `json:"thresholds"`
+}
+
+type AddonOffDto struct {
+	NTX     ntxctx.NTXContext `context:"ntx"`
+	Product string            `form:"product"`
+	Budget  string            `param:"budget"`
+}
+
+type WorkspaceDto struct {
+	Workspace string `param:"workspace"`
+	Product   string `form:"product"`
+}
+
+// UsageDto is an internal call from a product's service: it names the workspace.
+type UsageDto struct {
+	Workspace string `json:"workspace"`
+	Product   string `json:"product"`
+	SKU       string `json:"sku"`
+	Entity    string `json:"entity"`
+	Qty       int64  `json:"qty"`
+	Key       string `json:"key"`
+}
+
+type TickDto struct{}

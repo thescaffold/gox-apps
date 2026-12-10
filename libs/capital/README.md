@@ -105,13 +105,32 @@ The pricing and billing engine shared by Origine, Envelope and Octopus. The desi
   - `AddCard` (a trial converts and is charged the rest of the month);
   - `Upgrade` now, `Downgrade` at renewal, `SetPolicy`;
   - `AddonOn` and `AddonOff` (needs a card);
-  - `RenewalFailed`, `Paid`, `Get`;
+  - `RenewalFailed`, `Paid`, `Get`, `Invoices`;
   - `Tick`, which closes and renews months and moves the lifecycle along.
-- **Events:** each one is stored in `CapitalBudgetEvents` (`Unpublished`, `MarkPublished`) and, optionally, handed to a `Publisher` in its transaction.
+- **Errors:** `budget.ErrInvalid` is a caller's mistake (usage recorded on an hourly item, an "upgrade" to a smaller band, an unknown policy); the engine's sentinels name the rest.
+- **Events:** each one is stored in `CapitalBudgetEvents` and, optionally, handed to a `Publisher` in its transaction. Without a publisher, run `Relay(ctx, limit, fn)` on a timer: it hands events to `fn` oldest first and marks each published once `fn` succeeds, so `fn` must be idempotent.
 - **Charging:** the host charges cards on `budget.charge.due`. Its reasons are renewal, upgrade, conversion, addon, overage and overage_close, and each carries an idempotency key.
 - **Tests:** they need `CAPITAL_TEST_DB_URL`.
 
-Still to come: the Goose module and its routes (a staff-only catalogue view, the workspace's billing summary) and a client package for products.
+**`budget.Meter`** is what a product's services call: `Record`, `Reserve`, `Release`, `Start`, `Stop` and `Check`. The engine implements it in the process that holds capital's database; **`budget/client`** implements it over capital's internal routes, signed with `HMAC_KEY`, for every other service. Its errors match the engine's by code (`errors.Is(err, client.ErrCardRequired)`).
+
+**`app/budgets`** (`BudgetModule`, in `AppModule`) serves the engine:
+
+| Route | Guard | |
+|---|---|---|
+| `GET /budget/catalog` | public | items on sale and bands on offer; no costs, no hidden bands |
+| `GET /budget`, `GET /budget/invoices`, `POST /budget/check` | caller | the token's workspace |
+| `POST /budget/subscribe`, `/upgrade`, `/downgrade`, `PUT /budget/policy`, `POST /budget/addons`, `DELETE /budget/addons/:budget` | caller + authorizer | billing changes |
+| `GET /budget/admin/catalog`, `GET /budget/admin/workspaces/:workspace` | admin | costs, fees, break-even, actual margin; any workspace |
+| `POST /budget/internal/{record,reserve,release,start,stop,check,card,renewal-failed,paid,tick}` | internal | products' services, the payment flow, a cron job |
+
+The host, before it boots:
+- **`budgets.Register(catalogs...)`** adds its catalogues (validated). With one product, `product` may be left out of every call.
+- **`budgets.SetAuthorizer(fn)`** says who may change a workspace's billing. Until it is set, any caller may read their own workspace's billing and **nobody may change it**: only the product knows its owners and admins.
+- **`budgets.SetPublisher(p)`** (optional) sends events into the host's bus in their transaction.
+- **`budgets.Engine(db)`** gives the host the same engine for the jobs that are its to schedule: `Tick` every few minutes (or a cron job on `/budget/internal/tick`) and `Relay` when it set no publisher.
+
+Errors come back with stable codes: `card_required` (402), `no_subscription` (404), `subscribed` (409), `state` (409), `deleted` (410), `invalid` (400), `not_configured` (503).
 
 ## Development
 

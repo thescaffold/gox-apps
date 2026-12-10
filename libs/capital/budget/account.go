@@ -90,12 +90,19 @@ type Account struct {
 // ErrNoPrice: the item or band has no price in the account's currency.
 var ErrNoPrice = errors.New("budget: no price in this currency")
 
+// ErrInvalid is a request that does not fit the item or the account: usage recorded on an
+// hourly item, an "upgrade" to a smaller band, an unknown policy.
+var ErrInvalid = errors.New("budget: invalid")
+
 // Open starts band's budget for the month now falls in. A trial's budget is the lower of the
 // band and the catalogue's trial cap (BG-30), with the trial's group caps, and always halts at
 // 100% (no card, no overage). Reserved items are added with Reserve after.
 func Open(cat *Catalog, ws string, band Band, currency string, policy Policy, trial bool, now time.Time) (*Account, error) {
 	if currency == "" {
 		currency = cat.Currency
+	}
+	if policy != "" && policy != PolicyHalt && policy != PolicyContinue {
+		return nil, fmt.Errorf("%w: unknown policy %q", ErrInvalid, policy)
 	}
 	amount, ok := band.AmountIn(currency, cat.Currency)
 	if !ok {
@@ -181,7 +188,7 @@ func (a *Account) useIncluded(sku string, qty int64) int64 {
 // is 3 × Micro, 40 GB is 40 × Micro).
 func (a *Account) Reserve(cat *Catalog, it Item, qty int64, now time.Time) ([]Event, error) {
 	if it.Kind == Licence || it.Kind == Hourly || it.Kind == Counted {
-		return nil, fmt.Errorf("budget: %s (%s) is not reserved", it.SKU, it.Kind)
+		return nil, fmt.Errorf("%w: %s (%s) is not reserved", ErrInvalid, it.SKU, it.Kind)
 	}
 	price, err := a.priceOf(cat, it)
 	if err != nil {
@@ -272,7 +279,7 @@ func (a *Account) Record(cat *Catalog, it Item, qty int64, now time.Time) ([]Eve
 	case GBMonth, SeatDay, FlatMonthly:
 		cost = Prorate(cost, now)
 	case Hourly, Licence:
-		return nil, fmt.Errorf("budget: %s (%s) is not recorded; use Start and Stop", it.SKU, it.Kind)
+		return nil, fmt.Errorf("%w: %s (%s) is not recorded; use Start and Stop", ErrInvalid, it.SKU, it.Kind)
 	}
 	a.charge(it, cost)
 	return a.evaluate(now), nil
@@ -281,7 +288,7 @@ func (a *Account) Record(cat *Catalog, it Item, qty int64, now time.Time) ([]Eve
 // Start begins accruing an hourly item for entity (an app instance's id) from now.
 func (a *Account) Start(cat *Catalog, entity string, it Item, qty int64, now time.Time) ([]Event, error) {
 	if it.Kind != Hourly {
-		return nil, fmt.Errorf("budget: %s is %s, not hourly", it.SKU, it.Kind)
+		return nil, fmt.Errorf("%w: %s is %s, not hourly", ErrInvalid, it.SKU, it.Kind)
 	}
 	price, err := a.priceOf(cat, it)
 	if err != nil {
@@ -550,7 +557,7 @@ func (a *Account) Upgrade(cat *Catalog, band Band, now time.Time) (int64, []Even
 		return 0, nil, fmt.Errorf("%w: band %s in %s", ErrNoPrice, band.Key, a.Currency)
 	}
 	if amount <= a.BandAmount {
-		return 0, nil, fmt.Errorf("budget: %s is not bigger than %s; a downgrade waits for renewal", band.Key, a.BandKey)
+		return 0, nil, fmt.Errorf("%w: %s is not bigger than %s; a downgrade waits for renewal", ErrInvalid, band.Key, a.BandKey)
 	}
 	charge := Prorate(amount-a.BandAmount, now)
 	a.BandKey, a.BandAmount = band.Key, amount

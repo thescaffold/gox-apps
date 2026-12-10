@@ -7,6 +7,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -588,7 +589,7 @@ func (e *Engine) Upgrade(ctx context.Context, ws, product, bandKey string) error
 		if s.sub.State == budget.StateTrial {
 			amount, ok := band.AmountIn(a.Currency, s.cat.Currency)
 			if !ok || amount <= a.BandAmount {
-				return fmt.Errorf("budget: %s is not bigger than %s", bandKey, a.BandKey)
+				return fmt.Errorf("%w: %s is not bigger than %s", budget.ErrInvalid, bandKey, a.BandKey)
 			}
 			s.sub.BandKey, a.BandKey, a.BandAmount = band.Key, band.Key, amount
 			return nil
@@ -613,7 +614,7 @@ func (e *Engine) Downgrade(ctx context.Context, ws, product, bandKey string) err
 			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
 		}
 		if band.Amount >= cur.Amount {
-			return fmt.Errorf("budget: %s is not smaller than %s", bandKey, cur.Key)
+			return fmt.Errorf("%w: %s is not smaller than %s", budget.ErrInvalid, bandKey, cur.Key)
 		}
 		s.sub.Downgrade(band)
 		return nil
@@ -628,7 +629,7 @@ func (e *Engine) SetPolicy(ctx context.Context, ws, product, budgetName string, 
 			return ErrNoSubscription
 		}
 		if policy != budget.PolicyHalt && policy != budget.PolicyContinue {
-			return fmt.Errorf("budget: unknown policy %q", policy)
+			return fmt.Errorf("%w: unknown policy %q", budget.ErrInvalid, policy)
 		}
 		a.Policy = policy
 		if thresholds != nil {
@@ -760,3 +761,79 @@ func (e *Engine) MarkPublished(ctx context.Context, ids ...int64) error {
 	}
 	return e.db.WithContext(ctx).Model(&EventRow{}).Where("id IN ?", ids).Update("published_at", e.now().UTC()).Error
 }
+
+// Invoices are ws's closed months for product, newest first, at most limit (0 is 24).
+func (e *Engine) Invoices(ctx context.Context, ws, product string, limit int) ([]budget.Invoice, error) {
+	if _, err := e.Catalog(product); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 24
+	}
+	var rows []invoiceRow
+	if err := e.db.WithContext(ctx).Where("workspace_id = ? AND product = ?", ws, product).Order("period DESC, budget").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]budget.Invoice, 0, len(rows))
+	for _, r := range rows {
+		var inv budget.Invoice
+		if err := json.Unmarshal(r.Data, &inv); err != nil {
+			return nil, fmt.Errorf("invoice %s/%s/%s: %w", r.Product, r.Budget, r.Period, err)
+		}
+		out = append(out, inv)
+	}
+	return out, nil
+}
+
+// Event is the stored event as the budget package describes it.
+func (r EventRow) Event() budget.Event {
+	ev := budget.Event{Type: r.Type, Workspace: r.WorkspaceID, Product: r.Product, Budget: r.Budget, At: r.At}
+	if len(r.Payload) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(r.Payload))
+		dec.UseNumber()
+		if dec.Decode(&ev.Data) == nil {
+			for k, v := range ev.Data {
+				ev.Data[k] = number(v)
+			}
+		}
+	}
+	return ev
+}
+
+// number turns a stored whole number back into the int64 the event was made with (amounts,
+// steps); other numbers become float64.
+func number(v any) any {
+	n, ok := v.(json.Number)
+	if !ok {
+		return v
+	}
+	if i, err := n.Int64(); err == nil {
+		return i
+	}
+	f, _ := n.Float64()
+	return f
+}
+
+// Relay hands up to limit unpublished events to fn, oldest first, and marks each one published
+// once fn returns nil. It stops at the first error, so an event is never skipped; fn may see an
+// event again after a crash and must be idempotent (charges carry a "key" for that). It returns
+// how many events were published. Hosts that set no Publisher run it on a timer.
+func (e *Engine) Relay(ctx context.Context, limit int, fn func(budget.Event) error) (int, error) {
+	rows, err := e.Unpublished(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range rows {
+		if err := fn(r.Event()); err != nil {
+			return n, fmt.Errorf("event %d (%s): %w", r.ID, r.Type, err)
+		}
+		if err := e.MarkPublished(ctx, r.ID); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+var _ budget.Meter = (*Engine)(nil)

@@ -184,6 +184,19 @@ func (c *BudgetController) AddonOn(dto *BandDto) types.Output {
 	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "add-on on")
 }
 
+// Hold turns a pack on (qty, e.g. the seats for a per-seat pack) or off (0).
+func (c *BudgetController) Hold(dto *HoldDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	key := fmt.Sprintf("hold:%s:%s:%d:%d", dto.NTX.WorkspaceID, dto.SKU, dto.Qty, clock().UnixNano())
+	if err := e.Hold(ctx, dto.NTX.WorkspaceID, prod, dto.SKU, budget.Units(float64(dto.Qty)), key); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "held")
+}
+
 func (c *BudgetController) AddonOff(dto *AddonOffDto) types.Output {
 	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
 	if out != nil {

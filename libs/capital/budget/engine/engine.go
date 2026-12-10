@@ -489,6 +489,56 @@ func (e *Engine) Release(ctx context.Context, ws, product, sku string, qty int64
 	})
 }
 
+// Hold sets what ws holds of a reserved item to qty (a pack turned on or off, BG-27): more is
+// reserved from now, prorated; less is released from the next month on (this month's is not
+// refunded). An item with a lowest band (MinBand) is refused on a smaller band.
+func (e *Engine) Hold(ctx context.Context, ws, product, sku string, qty int64, key string) error {
+	if qty < 0 {
+		return fmt.Errorf("%w: a negative quantity", budget.ErrInvalid)
+	}
+	return e.do(ctx, ws, product, func(s *state) error {
+		it, err := s.item(sku)
+		if err != nil {
+			return err
+		}
+		if !it.Reserve {
+			return fmt.Errorf("%w: %s is not held", budget.ErrInvalid, sku)
+		}
+		a := s.account(it)
+		if a == nil {
+			return fmt.Errorf("%w: %s's budget is off", budget.ErrInvalid, sku)
+		}
+		h := a.Held[sku]
+		switch {
+		case qty > h:
+			if d := a.Check(s.cat, it, qty-h, s.now); !d.Allow {
+				more := ""
+				if d.Suggest != "" {
+					more = "; it needs " + d.Suggest + " or larger"
+				}
+				return fmt.Errorf("%w: %s is not available on this band (%s)%s", budget.ErrInvalid, sku, d.Reason, more)
+			}
+			before := a.Spent()
+			ev, err := a.Reserve(s.cat, it, qty-h, s.now)
+			if err != nil {
+				return err
+			}
+			if ok, err := s.ledger(a, "reserve", sku, "", qty-h, a.Spent()-before, key); err != nil || !ok {
+				if !ok {
+					return errDuplicate
+				}
+				return err
+			}
+			s.emit(ev...)
+		case qty < h:
+			a.Release(sku, h-qty)
+			_, err = s.ledger(a, "release", sku, "", h-qty, 0, "")
+			return err
+		}
+		return nil
+	})
+}
+
 // Start begins accruing an hourly item for entity.
 func (e *Engine) Start(ctx context.Context, ws, product, entity, sku string, qty int64) error {
 	return e.do(ctx, ws, product, func(s *state) error {

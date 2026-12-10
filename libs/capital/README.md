@@ -126,7 +126,7 @@ go run github.com/thescaffold/gox-apps/libs/capital/budget/cmd/catalog catalog.j
 |---|---|---|
 | `GET /budget/catalog` | public | items on sale and bands on offer; no costs, no hidden bands |
 | `GET /budget`, `GET /budget/invoices`, `POST /budget/check` | caller | the token's workspace |
-| `POST /budget/subscribe`, `/upgrade`, `/downgrade`, `PUT /budget/policy`, `POST /budget/addons`, `DELETE /budget/addons/:budget` | caller + authorizer | billing changes |
+| `POST /budget/subscribe`, `/upgrade`, `/downgrade`, `PUT /budget/policy`, `POST /budget/addons`, `DELETE /budget/addons/:budget`, `PUT /budget/holds` (a pack on or off: `{product, sku, qty}`) | caller + authorizer | billing changes |
 | `GET /budget/admin/catalog`, `GET /budget/admin/workspaces/:workspace` | admin | costs, fees, break-even, actual margin; any workspace |
 | `POST /budget/internal/{record,reserve,release,start,stop,check,card,renewal-failed,paid,tick}` | internal | products' services, the payment flow, a cron job |
 

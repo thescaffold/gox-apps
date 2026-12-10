@@ -39,6 +39,7 @@ var ROUTES = router.ForRoutes(
 	router.Put("/budget/policy", []any{BudgetController{}, "SetPolicy"}, coreauth.Caller()...),
 	router.Post("/budget/addons", []any{BudgetController{}, "AddonOn"}, coreauth.Caller()...),
 	router.Delete("/budget/addons/:budget", []any{BudgetController{}, "AddonOff"}, coreauth.Caller()...),
+	router.Put("/budget/holds", []any{BudgetController{}, "Hold"}, coreauth.Caller()...),
 	router.Post("/budget/internal/record", []any{BudgetController{}, "Record"}, coreauth.Internal()...),
 	router.Post("/budget/internal/reserve", []any{BudgetController{}, "Reserve"}, coreauth.Internal()...),
 	router.Post("/budget/internal/release", []any{BudgetController{}, "Release"}, coreauth.Internal()...),

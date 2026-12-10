@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,7 @@ func catalogs() []*budget.Catalog {
 			{SKU: "db-xs", Kind: budget.Hourly, Unit: "instance hour", Price: hourly(17), Halt: budget.Pause},
 			{SKU: "minute", Kind: budget.Counted, Unit: "minute", Price: budget.Dollars(0.006), Halt: budget.BlockNew},
 			{SKU: "seat", Kind: budget.SeatDay, Unit: "seat", Price: budget.Dollars(12), Halt: budget.Keep, Reserve: true},
+			{SKU: "support-pack", Kind: budget.FlatMonthly, Unit: "workspace", Price: budget.Dollars(20), Halt: budget.Keep, Reserve: true, MinBand: budget.Dollars(50)},
 		},
 		Bands: []budget.Band{
 			{Key: "o-free", Hidden: true, Included: map[string]int64{"minute": budget.Units(500)}},
@@ -360,5 +362,39 @@ func TestUpgradeAndDowngrade(t *testing.T) {
 	must(t, err)
 	if a := s.Accounts[""]; a.BandKey != "o-25" || a.Amount != budget.Dollars(25) {
 		t.Errorf("January after the downgrade: %s %d", a.BandKey, a.Amount)
+	}
+}
+
+// BG-27: a pack turned on is reserved from now; off, it is released from the next month; a pack
+// with a lowest band is refused below it.
+func TestHold(t *testing.T) {
+	e, _ := fixture(t)
+	_, err := e.Subscribe(ctx, "ws-h", "origine", "o-25", Options{})
+	must(t, err)
+	held := func() map[string]int64 {
+		s, err := e.Get(ctx, "ws-h", "origine")
+		must(t, err)
+		return s.Accounts[""].Held
+	}
+	err = e.Hold(ctx, "ws-h", "origine", "support-pack", budget.Units(1), "sp-1")
+	if !errors.Is(err, budget.ErrInvalid) || !strings.Contains(err.Error(), "o-50") {
+		t.Fatalf("support pack on o-25: %v", err)
+	}
+	if err := e.Hold(ctx, "ws-h", "origine", "minute", budget.Units(1), "m-1"); !errors.Is(err, budget.ErrInvalid) {
+		t.Fatalf("a counted item held: %v", err)
+	}
+	must(t, e.Hold(ctx, "ws-h", "origine", "seat", budget.Units(3), "s-3"))
+	if h := held(); h["seat"] != budget.Units(3) {
+		t.Fatalf("held %v", h)
+	}
+	must(t, e.Hold(ctx, "ws-h", "origine", "seat", budget.Units(1), "s-1"))
+	if h := held(); h["seat"] != budget.Units(1) {
+		t.Fatalf("released to %v", h)
+	}
+	must(t, e.Upgrade(ctx, "ws-h", "origine", "o-50"))
+	must(t, e.Hold(ctx, "ws-h", "origine", "support-pack", budget.Units(1), "sp-2"))
+	must(t, e.Hold(ctx, "ws-h", "origine", "support-pack", 0, ""))
+	if h := held(); h["support-pack"] != 0 {
+		t.Fatalf("support pack off: %v", h)
 	}
 }

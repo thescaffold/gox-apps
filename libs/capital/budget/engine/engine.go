@@ -650,7 +650,8 @@ func (e *Engine) Upgrade(ctx context.Context, ws, product, bandKey string) error
 			if !ok || amount <= a.BandAmount {
 				return fmt.Errorf("%w: %s is not bigger than %s", budget.ErrInvalid, bandKey, a.BandKey)
 			}
-			s.sub.BandKey, a.BandKey, a.BandAmount = band.Key, band.Key, amount
+			s.sub.BandKey = band.Key
+			s.emit(a.TrialUpgrade(s.cat, band, amount, s.now)...)
 			return nil
 		}
 		charge, ev, err := a.Upgrade(s.cat, band, s.now)

@@ -117,16 +117,43 @@ func Open(cat *Catalog, ws string, band Band, currency string, policy Policy, tr
 		a.Policy = PolicyHalt
 	}
 	if trial {
-		limit := cat.TrialCap
-		if currency != cat.Currency && cat.TrialCapPrices != nil {
-			limit = cat.TrialCapPrices[currency]
-		}
-		if limit > 0 && limit < a.Amount {
-			a.Amount = limit
-		}
+		a.Amount = trialAmount(cat, currency, amount)
 		a.GroupCaps = copyMap(cat.TrialGroupCaps)
 	}
 	return a, nil
+}
+
+// trialAmount is a trial's budget for a band of amount: the lower of the band and the
+// catalogue's trial cap in currency (BG-30).
+func trialAmount(cat *Catalog, currency string, amount int64) int64 {
+	limit := cat.TrialCap
+	if currency != cat.Currency && cat.TrialCapPrices != nil {
+		limit = cat.TrialCapPrices[currency]
+	}
+	if limit > 0 && limit < amount {
+		return limit
+	}
+	return amount
+}
+
+// TrialUpgrade moves a trial to a bigger band of amount: nothing is charged, and the trial's
+// budget becomes the lower of the new band and the trial cap (BG-30), so a trial halted at the
+// old one runs again when the new one is larger than what it spent.
+func (a *Account) TrialUpgrade(cat *Catalog, band Band, amount int64, now time.Time) []Event {
+	a.BandKey, a.BandAmount = band.Key, amount
+	a.Amount = trialAmount(cat, a.Currency, amount)
+	for th := range a.Crossed {
+		if a.Spent() < mulDiv(a.Amount, int64(th), 10_000) {
+			delete(a.Crossed, th)
+		}
+	}
+	a.Forecasted = false
+	var out []Event
+	if a.Halted && a.Spent() < a.Amount {
+		a.Halted, a.HaltReason, a.Absorbed = false, "", 0
+		out = append(out, a.event(EvResumed, now, map[string]any{"reason": "upgrade"}))
+	}
+	return append(out, a.evaluate(now)...)
 }
 
 // Spent is what this month has drawn: reservations and usage.

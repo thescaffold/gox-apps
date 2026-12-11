@@ -450,3 +450,23 @@ func TestCurrency(t *testing.T) {
 		t.Errorf("band without an NGN price: %v", err)
 	}
 }
+
+// BG-30: a trial moved to a bigger band gets the lower of the new band and the cap, and a trial
+// halted at the old budget runs again.
+func TestTrialUpgrade(t *testing.T) {
+	cat := origine()
+	a := mustOpen(t, cat, "o-10", PolicyHalt, true, dec1)
+	near(t, "trial budget", a.Amount, 10)
+	if ev, _ := a.Record(cat, item(t, cat, "pipeline-minute"), Units(10.0/0.006), dec1.Add(day)); !has(ev, EvHalted) {
+		t.Fatalf("$10 spent: %v", types(ev))
+	}
+	band, _ := cat.Band("o-25")
+	ev := a.TrialUpgrade(cat, band, band.Amount, dec1.Add(2*day))
+	near(t, "trial budget after the upgrade", a.Amount, 12.50)
+	if a.BandKey != "o-25" || a.BandAmount != band.Amount {
+		t.Errorf("band: %s %d", a.BandKey, a.BandAmount)
+	}
+	if a.Halted || !has(ev, EvResumed) {
+		t.Errorf("not resumed: halted %v, %v", a.Halted, types(ev))
+	}
+}

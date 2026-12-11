@@ -5,18 +5,18 @@ import ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 // Quantities are in micro-units: 1000000 is one email, one hour, one seat.
 
 type CatalogDto struct {
-	Product string `form:"product"`
+	Product string `query:"product" form:"product"`
 }
 
 type SummaryDto struct {
 	NTX     ntxctx.NTXContext `context:"ntx"`
-	Product string            `form:"product"`
+	Product string            `query:"product" form:"product"`
 }
 
 type InvoicesDto struct {
 	NTX     ntxctx.NTXContext `context:"ntx"`
-	Product string            `form:"product"`
-	Limit   int               `form:"limit"`
+	Product string            `query:"product" form:"product"`
+	Limit   int               `query:"limit" form:"limit"`
 }
 
 type CheckDto struct {
@@ -58,13 +58,13 @@ type HoldDto struct {
 
 type AddonOffDto struct {
 	NTX     ntxctx.NTXContext `context:"ntx"`
-	Product string            `form:"product"`
+	Product string            `query:"product" form:"product"`
 	Budget  string            `param:"budget"`
 }
 
 type WorkspaceDto struct {
 	Workspace string `param:"workspace"`
-	Product   string `form:"product"`
+	Product   string `query:"product" form:"product"`
 }
 
 // UsageDto is an internal call from a product's service: it names the workspace.

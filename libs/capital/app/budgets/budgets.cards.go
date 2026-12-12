@@ -254,12 +254,29 @@ func currencyOf(ctx context.Context, e *engine.Engine, ws, prod, asked string) (
 	return strings.ToUpper(cat.Currency), nil
 }
 
-func emailOf(ntx ntxctx.NTXContext, asked string) string {
+var billingEmail func(ctx context.Context, caller ntxctx.NTXContext) string
+
+// SetBillingEmail sets where a card's billing email comes from when the request names none and
+// the caller's token carries no email (an account made with a username has none): the product
+// knows another address it can reach the person at. "" still refuses the card.
+func SetBillingEmail(fn func(ctx context.Context, caller ntxctx.NTXContext) string) {
+	mu.Lock()
+	defer mu.Unlock()
+	billingEmail = fn
+}
+
+func emailOf(ctx context.Context, ntx ntxctx.NTXContext, asked string) string {
 	if asked != "" {
 		return asked
 	}
-	if v, ok := ntx.User["email"].(string); ok {
+	if v, ok := ntx.User["email"].(string); ok && v != "" {
 		return v
+	}
+	mu.Lock()
+	fn := billingEmail
+	mu.Unlock()
+	if fn != nil {
+		return strings.TrimSpace(fn(ctx, ntx))
 	}
 	return ""
 }
@@ -282,7 +299,7 @@ func StartCard(ctx context.Context, db *gorm.DB, e *engine.Engine, ntx ntxctx.NT
 	if !ok {
 		return nil, fmt.Errorf("%w: no card provider takes %s here (budgets.SetCardProviders)", ErrNotConfigured, cur)
 	}
-	email := emailOf(ntx, in.Email)
+	email := emailOf(ctx, ntx, in.Email)
 	if email == "" {
 		return nil, fmt.Errorf("%w: a billing email is needed", budget.ErrInvalid)
 	}

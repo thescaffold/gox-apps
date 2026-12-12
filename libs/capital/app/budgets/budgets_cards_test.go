@@ -194,3 +194,31 @@ func TestBrandOf(t *testing.T) {
 		}
 	}
 }
+
+func TestBillingEmailFallback(t *testing.T) {
+	reset(t)
+	ctx := context.Background()
+	none := ntxctx.NTXContext{UserID: "u1", WorkspaceID: "ws-1"}
+	token := ntxctx.NTXContext{UserID: "u1", WorkspaceID: "ws-1", User: map[string]any{"email": "me@example.com"}}
+	if got := emailOf(ctx, none, ""); got != "" {
+		t.Fatalf("no email, no fallback = %q", got)
+	}
+	SetBillingEmail(func(_ context.Context, c ntxctx.NTXContext) string {
+		return " " + c.UserID + "@product.test "
+	})
+	for _, tc := range []struct {
+		what  string
+		ntx   ntxctx.NTXContext
+		asked string
+		want  string
+	}{
+		{"asked wins", token, "asked@example.com", "asked@example.com"},
+		{"the token's email next", token, "", "me@example.com"},
+		{"an empty token email falls back", ntxctx.NTXContext{UserID: "u1", User: map[string]any{"email": ""}}, "", "u1@product.test"},
+		{"no token email falls back", none, "", "u1@product.test"},
+	} {
+		if got := emailOf(ctx, tc.ntx, tc.asked); got != tc.want {
+			t.Fatalf("%s: %q, want %q", tc.what, got, tc.want)
+		}
+	}
+}

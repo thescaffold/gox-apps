@@ -51,12 +51,12 @@ func origine() *budget.Catalog {
 func reset(t *testing.T) {
 	t.Helper()
 	mu.Lock()
-	catalogs, authorizer, publisher, collector, built, builtOn = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil
+	catalogs, authorizer, publisher, collector, built, builtOn, billingEmail = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil, nil
 	clock = func() time.Time { return dec1 }
 	mu.Unlock()
 	t.Cleanup(func() {
 		mu.Lock()
-		catalogs, authorizer, publisher, collector, built, builtOn = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil
+		catalogs, authorizer, publisher, collector, built, builtOn, billingEmail = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil, nil
 		clock = time.Now
 		mu.Unlock()
 	})

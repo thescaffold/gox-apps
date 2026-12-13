@@ -25,6 +25,10 @@ func fail(err error) types.Output {
 	switch {
 	case errors.Is(err, ErrNoWorkspace):
 		return response.BadRequest(title, msg)
+	case errors.Is(err, ErrStepUpTOTPRequired):
+		return response.ErrorCode(title, msg, http.StatusForbidden, "step_up_totp_required")
+	case errors.Is(err, ErrStepUpRequired):
+		return response.ErrorCode(title, msg, http.StatusForbidden, "step_up_required")
 	case errors.Is(err, ErrForbidden):
 		return response.Forbidden(title, msg)
 	case errors.Is(err, ErrNotConfigured):
@@ -429,10 +433,17 @@ func (c *BudgetController) CardShow(dto *SummaryDto) types.Output {
 }
 
 // CardStart opens a card check that keeps no money; the browser finishes it with the provider.
+// Saving a card changes how the workspace pays, so the host's step-up check runs first.
 func (c *BudgetController) CardStart(dto *CardStartDto) types.Output {
 	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
 	if out != nil {
 		return out
+	}
+	if err := steppedUp(ctx, dto.NTX, dto.StepUp); err != nil {
+		if errors.Is(err, ErrStepUpRequired) || errors.Is(err, ErrStepUpTOTPRequired) {
+			return fail(err)
+		}
+		return response.ErrorCode(title, "could not check who you are: "+err.Error(), http.StatusServiceUnavailable, "step_up_unavailable")
 	}
 	db, err := c.svc.DB()
 	if err != nil {

@@ -80,9 +80,11 @@ type UsageDto struct {
 type TickDto struct{}
 
 // CardStartDto opens a card check. Currency is for a workspace not subscribed yet (its band's
-// otherwise); Email is the billing email (the caller's otherwise).
+// otherwise); Email is the billing email (the caller's otherwise); StepUp is the token the host's
+// step-up check asks for (SetStepUp).
 type CardStartDto struct {
 	NTX      ntxctx.NTXContext `context:"ntx"`
+	StepUp   string            `header:"X-Step-Up" json:"-"`
 	Product  string            `json:"product"`
 	Currency string            `json:"currency"`
 	Email    string            `json:"email"`

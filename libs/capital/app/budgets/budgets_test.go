@@ -51,12 +51,12 @@ func origine() *budget.Catalog {
 func reset(t *testing.T) {
 	t.Helper()
 	mu.Lock()
-	catalogs, authorizer, publisher, collector, built, builtOn, billingEmail = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil, nil
+	catalogs, authorizer, stepUp, publisher, collector, built, builtOn, billingEmail = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil, nil, nil
 	clock = func() time.Time { return dec1 }
 	mu.Unlock()
 	t.Cleanup(func() {
 		mu.Lock()
-		catalogs, authorizer, publisher, collector, built, builtOn, billingEmail = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil, nil
+		catalogs, authorizer, stepUp, publisher, collector, built, builtOn, billingEmail = map[string]*budget.Catalog{}, nil, nil, nil, nil, nil, nil, nil
 		clock = time.Now
 		mu.Unlock()
 	})
@@ -177,6 +177,8 @@ func TestFailCodes(t *testing.T) {
 		fmt.Errorf("%w: o-99", engine.ErrUnknownBand):     http.StatusBadRequest,
 		fmt.Errorf("%w: o-25", engine.ErrBandTooSmall):    http.StatusConflict,
 		fmt.Errorf("wrapped: %w", engine.ErrCardRequired): http.StatusPaymentRequired,
+		ErrStepUpRequired:                                 http.StatusForbidden,
+		fmt.Errorf("host: %w", ErrStepUpTOTPRequired):     http.StatusForbidden,
 	}
 	for err, want := range cases {
 		if got := fail(err).Code(); got != want {

@@ -3,6 +3,7 @@ package budgets
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -159,6 +160,65 @@ func TestCardFlow(t *testing.T) {
 	}
 	if _, err := e.Get(ctx, "ws-ng", "origine"); !errors.Is(err, engine.ErrNoSubscription) {
 		t.Fatalf("ws-ng: %v", err)
+	}
+}
+
+// TestCardStepUp: with the host's step-up check set, a card check opens only once the caller has
+// confirmed it is them; the refusal says which code to ask for.
+func TestCardStepUp(t *testing.T) {
+	db := cardsFixture(t)
+	reset(t)
+	c := &BudgetController{svc: &BudgetService{gorm: db}}
+	if err := Register(origine()); err != nil {
+		t.Fatal(err)
+	}
+	SetAuthorizer(func(context.Context, ntxctx.NTXContext, string, Action) error { return nil })
+	SetCardProviders("octopus", CardProvider{Provider: providers.NewFake("stripe"), Currencies: []string{"USD"}, Fake: true})
+	me := ntxctx.NTXContext{UserID: "u1", WorkspaceID: "ws-step", User: map[string]any{"email": "owner@example.com"}}
+	if out := c.Subscribe(&SubscribeDto{NTX: me, Band: "o-25"}); out.Code() != http.StatusCreated {
+		t.Fatalf("subscribe: %d", out.Code())
+	}
+	var asked []string
+	SetStepUp(func(_ context.Context, caller ntxctx.NTXContext, token string) error {
+		asked = append(asked, caller.UserID+":"+token)
+		switch token {
+		case "fresh":
+			return nil
+		case "backup-code":
+			return fmt.Errorf("host: %w", ErrStepUpTOTPRequired)
+		case "down":
+			return errors.New("identity is down")
+		}
+		return ErrStepUpRequired
+	})
+	for _, tc := range []struct {
+		token string
+		code  int
+		err   string
+	}{
+		{"", http.StatusForbidden, "step_up_required"},
+		{"stale", http.StatusForbidden, "step_up_required"},
+		{"backup-code", http.StatusForbidden, "step_up_totp_required"},
+		{"down", http.StatusServiceUnavailable, "step_up_unavailable"},
+		{"fresh", http.StatusCreated, ""},
+	} {
+		out := c.CardStart(&CardStartDto{NTX: me, StepUp: tc.token})
+		if out.Code() != tc.code {
+			t.Fatalf("token %q: %d, want %d", tc.token, out.Code(), tc.code)
+		}
+		if tc.err != "" {
+			if got := envelope(t, out).Code; got != tc.err {
+				t.Fatalf("token %q: code %q, want %q", tc.token, got, tc.err)
+			}
+		}
+	}
+	if len(asked) != 5 || asked[0] != "u1:" {
+		t.Fatalf("asked = %v", asked)
+	}
+	// A caller the authorizer refuses is refused before anyone is asked for a code.
+	SetAuthorizer(func(context.Context, ntxctx.NTXContext, string, Action) error { return ErrForbidden })
+	if out := c.CardStart(&CardStartDto{NTX: me, StepUp: "fresh"}); out.Code() != http.StatusForbidden || len(asked) != 5 {
+		t.Fatalf("refused caller: %d, asked %v", out.Code(), asked)
 	}
 }
 

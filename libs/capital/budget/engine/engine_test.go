@@ -398,3 +398,23 @@ func TestHold(t *testing.T) {
 		t.Fatalf("support pack off: %v", h)
 	}
 }
+
+// Origine BUDGETS.md §4: a band must be at least a month of what is held. The summary gives each
+// band's floor for the picker; a smaller band is refused, until less is held.
+func TestBandFloor(t *testing.T) {
+	e, _ := fixture(t)
+	_, err := e.Subscribe(ctx, "ws-f", "origine", "o-50", Options{})
+	must(t, err)
+	must(t, e.AddCard(ctx, "ws-f", "origine"))
+	must(t, e.Hold(ctx, "ws-f", "origine", "seat", budget.Units(3), "f-3"))
+	s, err := e.Get(ctx, "ws-f", "origine")
+	must(t, err)
+	if s.Floors["o-25"] != budget.Dollars(36) || s.Floors["o-50"] != budget.Dollars(36) {
+		t.Fatalf("floors %v", s.Floors)
+	}
+	if err := e.Downgrade(ctx, "ws-f", "origine", "o-25"); !errors.Is(err, ErrBandTooSmall) {
+		t.Fatalf("o-25 under three $12 seats: %v", err)
+	}
+	must(t, e.Hold(ctx, "ws-f", "origine", "seat", budget.Units(2), "f-2"))
+	must(t, e.Downgrade(ctx, "ws-f", "origine", "o-25"))
+}

@@ -41,6 +41,8 @@ func fail(err error) types.Output {
 		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "provider_unavailable")
 	case errors.Is(err, engine.ErrCardRequired):
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_required")
+	case errors.Is(err, engine.ErrBandTooSmall):
+		return response.ErrorCode(title, msg, http.StatusConflict, "band_too_small")
 	case errors.Is(err, budget.ErrInvalid):
 		return response.ErrorCode(title, msg, http.StatusBadRequest, "invalid")
 	case errors.Is(err, budget.ErrState):

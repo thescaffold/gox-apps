@@ -29,6 +29,8 @@ var (
 	ErrNoSubscription = errors.New("budget: no subscription")
 	ErrDeleted        = errors.New("budget: subscription deleted")
 	ErrCardRequired   = errors.New("budget: a card is required")
+	// ErrBandTooSmall: the band is less than a month of what the workspace holds (Floor).
+	ErrBandTooSmall = errors.New("budget: band too small for what is held")
 )
 
 // Publisher is called for each event inside the transaction that made it (an outbox).
@@ -645,6 +647,9 @@ func (e *Engine) Upgrade(ctx context.Context, ws, product, bandKey string) error
 		if a == nil {
 			return ErrNoSubscription
 		}
+		if err := fits(s.cat, band, a, s.now); err != nil {
+			return err
+		}
 		if s.sub.State == budget.StateTrial {
 			amount, ok := band.AmountIn(a.Currency, s.cat.Currency)
 			if !ok || amount <= a.BandAmount {
@@ -675,6 +680,11 @@ func (e *Engine) Downgrade(ctx context.Context, ws, product, bandKey string) err
 		}
 		if band.Amount >= cur.Amount {
 			return fmt.Errorf("%w: %s is not smaller than %s", budget.ErrInvalid, bandKey, cur.Key)
+		}
+		if a := s.accounts[budget.BandBudget]; a != nil {
+			if err := fits(s.cat, band, a, s.now); err != nil {
+				return err
+			}
 		}
 		s.sub.Downgrade(band)
 		return nil
@@ -768,6 +778,25 @@ type Summary struct {
 	Subscription *budget.Subscription       `json:"subscription"`
 	Accounts     map[string]*budget.Account `json:"accounts"`
 	Forecast     map[string]int64           `json:"forecast"`
+	// Floors is, for each band on the ladder, the least it must be for what is held (Floor),
+	// in the account's currency; a band below its floor is greyed out in the picker.
+	Floors map[string]int64 `json:"floors,omitempty"`
+}
+
+// fits refuses band when it is below a month of what a holds.
+func fits(cat *budget.Catalog, band budget.Band, a *budget.Account, now time.Time) error {
+	floor, err := budget.Floor(cat, band, a.Held, a.Currency, now)
+	if err != nil {
+		return err
+	}
+	amount, ok := band.AmountIn(a.Currency, cat.Currency)
+	if !ok {
+		return fmt.Errorf("%w: %s in %s", budget.ErrNoPrice, band.Key, a.Currency)
+	}
+	if !band.Custom && amount < floor {
+		return fmt.Errorf("%w: %s is %d a month, what is held costs %d", ErrBandTooSmall, band.Key, amount, floor)
+	}
+	return nil
 }
 
 // Get is ws's product, rolled over and accrued to now.
@@ -777,6 +806,17 @@ func (e *Engine) Get(ctx context.Context, ws, product string) (*Summary, error) 
 		out = &Summary{Subscription: s.sub, Accounts: s.accounts, Forecast: map[string]int64{}}
 		for n, a := range s.accounts {
 			out.Forecast[n] = a.Forecast(s.now)
+		}
+		if a := s.accounts[budget.BandBudget]; a != nil && len(a.Held) > 0 {
+			out.Floors = map[string]int64{}
+			for _, b := range s.cat.Bands {
+				if b.Budget != budget.BandBudget || b.Custom || b.Hidden {
+					continue
+				}
+				if f, err := budget.Floor(s.cat, b, a.Held, a.Currency, s.now); err == nil {
+					out.Floors[b.Key] = f
+				}
+			}
 		}
 		return nil
 	})

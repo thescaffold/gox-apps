@@ -175,6 +175,7 @@ func TestFailCodes(t *testing.T) {
 		fmt.Errorf("%w: hourly", budget.ErrInvalid):       http.StatusBadRequest,
 		fmt.Errorf("%w: x", engine.ErrUnknownProduct):     http.StatusBadRequest,
 		fmt.Errorf("%w: o-99", engine.ErrUnknownBand):     http.StatusBadRequest,
+		fmt.Errorf("%w: o-25", engine.ErrBandTooSmall):    http.StatusConflict,
 		fmt.Errorf("wrapped: %w", engine.ErrCardRequired): http.StatusPaymentRequired,
 	}
 	for err, want := range cases {

@@ -44,12 +44,24 @@ var (
 	ErrForbidden = errors.New("budget: not allowed")
 	// ErrNoWorkspace: the caller's token names no workspace.
 	ErrNoWorkspace = errors.New("budget: no workspace")
+	// ErrStepUpRequired: the host's step-up check wants the caller to confirm it is them first
+	// (a fresh code, sent back in the X-Step-Up header).
+	ErrStepUpRequired = errors.New("budget: confirm it is you first")
+	// ErrStepUpTOTPRequired: as ErrStepUpRequired, with an authenticator app's code.
+	ErrStepUpTOTPRequired = errors.New("budget: confirm it is you with your authenticator app first")
 )
+
+// StepUp checks the step-up token a caller sent (the X-Step-Up header, "" when none) before a
+// change to how the workspace pays: nil lets it through; ErrStepUpRequired or
+// ErrStepUpTOTPRequired (wrapped or not) asks the caller to confirm it is them; any other error
+// refuses it as unavailable.
+type StepUp func(ctx context.Context, caller ntxctx.NTXContext, token string) error
 
 var (
 	mu         sync.Mutex
 	catalogs   = map[string]*budget.Catalog{}
 	authorizer Authorizer
+	stepUp     StepUp
 	publisher  engine.Publisher
 	collector  *collect.Collector
 	clock      = time.Now
@@ -83,6 +95,25 @@ func SetAuthorizer(a Authorizer) {
 	mu.Lock()
 	defer mu.Unlock()
 	authorizer = a
+}
+
+// SetStepUp sets the host's step-up check, asked before a card is saved or replaced. With none,
+// saving a card asks for nothing more than Manage.
+func SetStepUp(s StepUp) {
+	mu.Lock()
+	defer mu.Unlock()
+	stepUp = s
+}
+
+// steppedUp runs the host's step-up check, if it set one.
+func steppedUp(ctx context.Context, caller ntxctx.NTXContext, token string) error {
+	mu.Lock()
+	s := stepUp
+	mu.Unlock()
+	if s == nil {
+		return nil
+	}
+	return s(ctx, caller, token)
 }
 
 // SetPublisher sets the publisher every event goes to inside its transaction (engine.WithPublisher).

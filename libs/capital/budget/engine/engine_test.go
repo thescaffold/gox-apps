@@ -48,6 +48,7 @@ func catalogs() []*budget.Catalog {
 			{Key: "o-free", Hidden: true, Included: map[string]int64{"minute": budget.Units(500)}},
 			{Key: "o-25", Amount: budget.Dollars(25)},
 			{Key: "o-50", Amount: budget.Dollars(50)},
+			{Key: "o-any", Composable: true, Amount: budget.Dollars(5), Step: budget.Dollars(1), Max: budget.Dollars(1000)},
 		},
 	}
 	envelope := &budget.Catalog{
@@ -417,4 +418,39 @@ func TestBandFloor(t *testing.T) {
 	}
 	must(t, e.Hold(ctx, "ws-f", "origine", "seat", budget.Units(2), "f-2"))
 	must(t, e.Downgrade(ctx, "ws-f", "origine", "o-25"))
+}
+
+// A composed budget (Origine D-381) subscribes, upgrades, downgrades and renews like a band.
+func TestComposedBudget(t *testing.T) {
+	e, c := fixture(t)
+	if _, err := e.Subscribe(ctx, "ws1", "origine", "o-any", Options{}); err == nil {
+		t.Fatal("the bare composable band is not a budget")
+	}
+	if _, err := e.Subscribe(ctx, "ws1", "origine", "o-any:USD:4", Options{}); err == nil {
+		t.Fatal("below the least")
+	}
+	_, err := e.Subscribe(ctx, "ws1", "origine", "o-any:USD:16", Options{})
+	must(t, err)
+	s, err := e.Get(ctx, "ws1", "origine")
+	must(t, err)
+	if a := s.Accounts[""]; a.BandAmount != budget.Dollars(16) || a.Amount != budget.Dollars(12.5) {
+		t.Fatalf("trial: band %d, spendable %d", a.BandAmount, a.Amount)
+	}
+	must(t, e.AddCard(ctx, "ws1", "origine"))
+	c.set(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	events(t, e, "")
+	must(t, e.Upgrade(ctx, "ws1", "origine", "o-any:USD:47"))
+	if ch := events(t, e, budget.EvChargeDue); len(ch) != 1 || ch[0]["amount"].(float64) != float64(budget.Dollars(15.5)) {
+		t.Errorf("upgrade charge, half of $31: %v", ch)
+	}
+	if err := e.Downgrade(ctx, "ws1", "origine", "o-any:USD:50"); err == nil {
+		t.Error("a downgrade must be smaller")
+	}
+	must(t, e.Downgrade(ctx, "ws1", "origine", "o-any:USD:20"))
+	c.set(time.Date(2027, 1, 1, 0, 10, 0, 0, time.UTC))
+	s, err = e.Get(ctx, "ws1", "origine")
+	must(t, err)
+	if a := s.Accounts[""]; a.BandKey != "o-any:USD:20" || a.Amount != budget.Dollars(20) {
+		t.Errorf("January after the downgrade: %s %d", a.BandKey, a.Amount)
+	}
 }

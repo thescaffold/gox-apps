@@ -67,6 +67,13 @@ type fileBand struct {
 	Included map[string]string `json:"included,omitempty"`
 	Hidden   bool              `json:"hidden,omitempty"`
 	Custom   bool              `json:"custom,omitempty"`
+	// A composable band (Band.Composable): amount and prices are the least, step and stepPrices
+	// the increment, max and maxPrices the most.
+	Composable bool              `json:"composable,omitempty"`
+	Step       string            `json:"step,omitempty"`
+	StepPrices map[string]string `json:"stepPrices,omitempty"`
+	Max        string            `json:"max,omitempty"`
+	MaxPrices  map[string]string `json:"maxPrices,omitempty"`
 }
 
 // HoursPerMonth is the month an hourly item's monthly price is spread over (D-22).
@@ -142,7 +149,9 @@ func ParseCatalog(data []byte) (*Catalog, error) {
 		w := "band " + b.Key
 		c.Bands = append(c.Bands, Band{Key: b.Key, Budget: b.Budget, Amount: amount(w+" amount", b.Amount),
 			Prices: amounts(w+" prices", b.Prices, 1), Included: amounts(w+" included", b.Included, 1),
-			Hidden: b.Hidden, Custom: b.Custom})
+			Hidden: b.Hidden, Custom: b.Custom, Composable: b.Composable,
+			Step: amount(w+" step", b.Step), StepPrices: amounts(w+" stepPrices", b.StepPrices, 1),
+			Max: amount(w+" max", b.Max), MaxPrices: amounts(w+" maxPrices", b.MaxPrices, 1)})
 		if b.Amount == "" && !b.Custom {
 			errs = append(errs, fmt.Errorf("%s: no amount (write \"0\" for a free band)", w))
 		}

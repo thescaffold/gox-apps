@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -130,6 +131,28 @@ type Band struct {
 	Hidden bool `json:"hidden,omitempty"`
 	// Custom bands are arranged with sales; their amount is set per workspace.
 	Custom bool `json:"custom,omitempty"`
+	// Composable marks the band whose amount the workspace picks (a budget composed from what it
+	// runs): Amount and Prices are the least, Step and StepPrices the increment, Max and
+	// MaxPrices the most. A workspace is on the key ComposedKey makes ("o-any:NGN:22000"), which
+	// Band resolves to a band of that amount, so trials, upgrades, downgrades and renewals work
+	// on it as on any band. A catalogue without one behaves as before.
+	Composable bool             `json:"composable,omitempty"`
+	Step       int64            `json:"step,omitempty"`
+	StepPrices map[string]int64 `json:"stepPrices,omitempty"`
+	Max        int64            `json:"max,omitempty"`
+	MaxPrices  map[string]int64 `json:"maxPrices,omitempty"`
+}
+
+// limitsIn are a composable band's least amount, step and most in currency.
+func (b Band) limitsIn(currency, base string) (least, step, most int64, ok bool) {
+	if currency == "" || strings.EqualFold(currency, base) {
+		return b.Amount, b.Step, b.Max, b.Step > 0
+	}
+	cur := strings.ToUpper(currency)
+	least, ok1 := b.Prices[cur]
+	step, ok2 := b.StepPrices[cur]
+	most, ok3 := b.MaxPrices[cur]
+	return least, step, most, ok1 && ok2 && ok3 && step > 0
 }
 
 // AmountIn is the band's price in currency.
@@ -165,21 +188,96 @@ func (c *Catalog) Item(sku string, t time.Time) (Item, bool) {
 	return Item{}, false
 }
 
-// Band is the band with key, on any budget.
+// Band is the band with key, on any budget, or the band a composed key names (ComposedKey).
 func (c *Catalog) Band(key string) (Band, bool) {
 	for _, b := range c.Bands {
 		if b.Key == key {
 			return b, true
 		}
 	}
+	return c.composed(key)
+}
+
+// ComposedKey is the key of composable band b's budget of amount (micro-units) in currency: what a
+// workspace subscribes, upgrades or downgrades to. ok is false when b isn't composable or amount
+// isn't one it offers (below the least, above the most, or off a step).
+func (c *Catalog) ComposedKey(b Band, currency string, amount int64) (string, bool) {
+	cur := strings.ToUpper(currency)
+	if cur == "" {
+		cur = strings.ToUpper(c.Currency)
+	}
+	key := b.Key + ":" + cur + ":" + FormatDecimal(amount)
+	if _, ok := c.composed(key); !ok {
+		return "", false
+	}
+	return key, true
+}
+
+// Composable is budget's composable band, if the catalogue has one.
+func (c *Catalog) Composable(budget string) (Band, bool) {
+	for _, b := range c.Bands {
+		if b.Composable && b.Budget == budget {
+			return b, true
+		}
+	}
 	return Band{}, false
+}
+
+// composed resolves "<band>:<CUR>:<amount>" against a composable band.
+func (c *Catalog) composed(key string) (Band, bool) {
+	parts := strings.Split(key, ":")
+	if len(parts) != 3 {
+		return Band{}, false
+	}
+	var base Band
+	found := false
+	for _, b := range c.Bands {
+		if b.Key == parts[0] && b.Composable {
+			base, found = b, true
+			break
+		}
+	}
+	if !found {
+		return Band{}, false
+	}
+	cur := strings.ToUpper(parts[1])
+	amount, err := ParseDecimal(parts[2])
+	least, step, most, ok := base.limitsIn(cur, c.Currency)
+	if err != nil || !ok || amount < least || (most > 0 && amount > most) || (amount-least)%step != 0 || FormatDecimal(amount) != parts[2] {
+		return Band{}, false
+	}
+	out := Band{Key: key, Budget: base.Budget, Included: base.Included}
+	if strings.EqualFold(cur, c.Currency) {
+		out.Amount = amount
+	} else {
+		// in the catalogue's currency at the band's own rate (its least amounts), for MinBand
+		out.Amount = amount * base.Amount / least
+		out.Prices = map[string]int64{cur: amount}
+	}
+	return out, true
+}
+
+// FormatDecimal writes micro-units as a decimal with no trailing zeros: 22000, 12.5.
+func FormatDecimal(v int64) string {
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	s := strconv.FormatInt(v/Micro, 10)
+	if f := v % Micro; f != 0 {
+		s += strings.TrimRight(fmt.Sprintf(".%06d", f), "0")
+	}
+	if neg {
+		s = "-" + s
+	}
+	return s
 }
 
 // Ladder is the bands offered for budget, smallest first: hidden and custom bands left out.
 func (c *Catalog) Ladder(budget string) []Band {
 	var out []Band
 	for _, b := range c.Bands {
-		if b.Budget == budget && !b.Hidden && !b.Custom {
+		if b.Budget == budget && !b.Hidden && !b.Custom && !b.Composable {
 			out = append(out, b)
 		}
 	}
@@ -199,6 +297,24 @@ func (c *Catalog) bandFor(budget, currency string, monthly, minBase int64) (Band
 		amt, ok := b.AmountIn(currency, c.Currency)
 		if ok && amt >= monthly && b.Amount >= minBase {
 			return b, true
+		}
+	}
+	// a composable catalogue: the least composed budget that covers monthly and minBase
+	if cb, ok := c.Composable(budget); ok {
+		least, step, most, ok := cb.limitsIn(currency, c.Currency)
+		if !ok {
+			return Band{}, false
+		}
+		need := max(monthly, least)
+		if minBase > 0 && cb.Amount > 0 {
+			need = max(need, (minBase*least+cb.Amount-1)/cb.Amount) // minBase in currency, at the band's rate
+		}
+		amount := least + (need-least+step-1)/step*step
+		if most > 0 && amount > most {
+			return Band{}, false
+		}
+		if key, ok := c.ComposedKey(cb, currency, amount); ok {
+			return c.Band(key)
 		}
 	}
 	return Band{}, false
@@ -244,7 +360,7 @@ func (c *Catalog) Validate() error {
 		}
 		seen[it.SKU] = append(seen[it.SKU], it)
 	}
-	keys := map[string]bool{}
+	keys, comp := map[string]bool{}, map[string]bool{}
 	for _, b := range c.Bands {
 		if b.Key == "" || keys[b.Key] {
 			errs = append(errs, fmt.Errorf("catalog: band key %q is empty or repeated", b.Key))
@@ -252,6 +368,21 @@ func (c *Catalog) Validate() error {
 		keys[b.Key] = true
 		if b.Amount < 0 {
 			errs = append(errs, fmt.Errorf("catalog: band %s: negative amount", b.Key))
+		}
+		if strings.Contains(b.Key, ":") {
+			errs = append(errs, fmt.Errorf("catalog: band key %q has a colon (composed keys use them)", b.Key))
+		}
+		if b.Composable {
+			if b.Custom || b.Hidden {
+				errs = append(errs, fmt.Errorf("catalog: band %s: composable cannot be custom or hidden", b.Key))
+			}
+			if b.Amount <= 0 || b.Step <= 0 || (b.Max > 0 && b.Max < b.Amount) {
+				errs = append(errs, fmt.Errorf("catalog: band %s: composable needs a least amount and step above 0, and a most at least the least", b.Key))
+			}
+			if _, dup := comp[b.Budget]; dup {
+				errs = append(errs, fmt.Errorf("catalog: band %s: a second composable band for budget %q", b.Key, b.Budget))
+			}
+			comp[b.Budget] = true
 		}
 		for sku := range b.Included {
 			if len(seen[sku]) == 0 {
@@ -305,6 +436,9 @@ func (c *Catalog) priceLists() []error {
 		for _, b := range c.Bands {
 			if _, ok := b.AmountIn(cur, c.Currency); !ok && !b.Custom {
 				errs = append(errs, fmt.Errorf("catalog: band %s: no %s price", b.Key, cur))
+			}
+			if _, _, _, ok := b.limitsIn(cur, c.Currency); b.Composable && !ok {
+				errs = append(errs, fmt.Errorf("catalog: band %s: no %s step and maximum", b.Key, cur))
 			}
 		}
 		if c.TrialCap > 0 {

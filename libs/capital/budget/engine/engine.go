@@ -392,7 +392,7 @@ func (e *Engine) Subscribe(ctx context.Context, ws, product, bandKey string, o O
 	if !ok || band.Budget != budget.BandBudget {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
 	}
-	if (band.Hidden && !o.AllowHidden) || band.Custom {
+	if (band.Hidden && !o.AllowHidden) || band.Custom || band.Composable { // a composable band is subscribed by a composed key
 		return nil, fmt.Errorf("%w: %s", ErrNotOffered, bandKey)
 	}
 	now := e.now().UTC()
@@ -640,7 +640,7 @@ func (e *Engine) AddCard(ctx context.Context, ws, product string) error {
 func (e *Engine) Upgrade(ctx context.Context, ws, product, bandKey string) error {
 	return e.do(ctx, ws, product, func(s *state) error {
 		band, ok := s.cat.Band(bandKey)
-		if !ok || band.Budget != budget.BandBudget || band.Hidden {
+		if !ok || band.Budget != budget.BandBudget || band.Hidden || band.Composable {
 			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
 		}
 		a := s.accounts[budget.BandBudget]
@@ -675,10 +675,23 @@ func (e *Engine) Downgrade(ctx context.Context, ws, product, bandKey string) err
 	return e.do(ctx, ws, product, func(s *state) error {
 		band, ok := s.cat.Band(bandKey)
 		cur, _ := s.cat.Band(s.sub.BandKey)
-		if !ok || band.Budget != budget.BandBudget || band.Hidden {
+		if !ok || band.Budget != budget.BandBudget || band.Hidden || band.Composable {
 			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
 		}
-		if band.Amount >= cur.Amount {
+		// compared in the account's currency where both have a price in it (a composed budget
+		// is priced in one currency only), else in the catalogue's
+		smaller := band.Amount < cur.Amount
+		if a := s.accounts[budget.BandBudget]; a != nil {
+			to, ok1 := band.AmountIn(a.Currency, s.cat.Currency)
+			from, ok2 := cur.AmountIn(a.Currency, s.cat.Currency)
+			if !ok1 {
+				return fmt.Errorf("%w: %s in %s", budget.ErrNoPrice, bandKey, a.Currency)
+			}
+			if ok2 {
+				smaller = to < from
+			}
+		}
+		if !smaller {
 			return fmt.Errorf("%w: %s is not smaller than %s", budget.ErrInvalid, bandKey, cur.Key)
 		}
 		if a := s.accounts[budget.BandBudget]; a != nil {
@@ -810,7 +823,7 @@ func (e *Engine) Get(ctx context.Context, ws, product string) (*Summary, error) 
 		if a := s.accounts[budget.BandBudget]; a != nil && len(a.Held) > 0 {
 			out.Floors = map[string]int64{}
 			for _, b := range s.cat.Bands {
-				if b.Budget != budget.BandBudget || b.Custom || b.Hidden {
+				if b.Budget != budget.BandBudget || b.Custom || b.Hidden || b.Composable {
 					continue
 				}
 				if f, err := budget.Floor(s.cat, b, a.Held, a.Currency, s.now); err == nil {

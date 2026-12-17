@@ -23,7 +23,7 @@ func TestAuthorizeController_Boot_SelfWiresRegistry(t *testing.T) {
 		t.Fatalf("Boot did not wire a registry")
 	}
 
-	for _, name := range []string{"github", "gitlab", "bitbucket", "google"} {
+	for _, name := range []string{"github", "gitlab", "bitbucket", "google", "microsoft"} {
 		if c.registry.Get(name) == nil {
 			t.Errorf("provider %q not registered after Boot", name)
 		}

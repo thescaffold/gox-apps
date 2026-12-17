@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,8 +16,10 @@ import (
 // Microsoft signs people in with a Microsoft account, personal or work and school (Microsoft
 // Entra ID), through the Microsoft identity platform (v2.0 endpoints).
 //
-// Env: MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, and MICROSOFT_TENANT ("common" by default:
-// any work, school or personal account; "organizations", "consumers" or a tenant id narrow it).
+// Env: MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, MICROSOFT_TENANT ("common" by default: any
+// work, school or personal account; "organizations", "consumers" or a tenant id narrow it), and
+// MICROSOFT_AUTHORITY (https://login.microsoftonline.com by default; a national cloud's, such as
+// https://login.microsoftonline.us, or a stand-in for tests).
 //
 // The profile comes from the ID token the token endpoint returns (over TLS to Microsoft, so its
 // signature need not be checked again: OpenID Connect Core §3.1.3.7). The address in it is
@@ -47,8 +50,30 @@ func NewMicrosoft() *Microsoft {
 		clientID:     os.Getenv("MICROSOFT_CLIENT_ID"),
 		clientSecret: os.Getenv("MICROSOFT_CLIENT_SECRET"),
 		tenant:       MicrosoftTenant(),
-		login:        "https://login.microsoftonline.com",
+		login:        MicrosoftAuthority(),
 	}
+}
+
+// MicrosoftAuthority is MICROSOFT_AUTHORITY, or https://login.microsoftonline.com. In production
+// (NODE_ENV or APP_ENV) only an https authority is taken: a plain-http one is a test stand-in.
+func MicrosoftAuthority() string {
+	a := strings.TrimRight(strings.TrimSpace(os.Getenv("MICROSOFT_AUTHORITY")), "/")
+	if a != "" && (strings.HasPrefix(a, "https://") || !production()) {
+		return a
+	}
+	if a != "" {
+		slog.Warn("identity: MICROSOFT_AUTHORITY is not https and is ignored in production", "authority", a)
+	}
+	return "https://login.microsoftonline.com"
+}
+
+func production() bool {
+	for _, k := range []string{"NODE_ENV", "APP_ENV"} {
+		if strings.EqualFold(os.Getenv(k), "production") {
+			return true
+		}
+	}
+	return false
 }
 
 // MicrosoftTenant is MICROSOFT_TENANT, or "common".
@@ -59,9 +84,9 @@ func MicrosoftTenant() string {
 	return "common"
 }
 
-// MicrosoftAuthorizeURL is the authorize endpoint for tenant.
+// MicrosoftAuthorizeURL is the authorize endpoint for tenant, at MicrosoftAuthority.
 func MicrosoftAuthorizeURL(tenant string) string {
-	return "https://login.microsoftonline.com/" + url.PathEscape(tenant) + "/oauth2/v2.0/authorize"
+	return MicrosoftAuthority() + "/" + url.PathEscape(tenant) + "/oauth2/v2.0/authorize"
 }
 
 func (p *Microsoft) Name() string { return "microsoft" }

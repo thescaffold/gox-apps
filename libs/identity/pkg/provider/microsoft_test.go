@@ -90,3 +90,20 @@ func TestMicrosoftExchange(t *testing.T) {
 		t.Errorf("authorize URL = %s", u)
 	}
 }
+
+func TestMicrosoftAuthority(t *testing.T) {
+	t.Setenv("MICROSOFT_AUTHORITY", "http://localhost:7398/")
+	t.Setenv("APP_ENV", "")
+	t.Setenv("NODE_ENV", "")
+	if got := MicrosoftAuthority(); got != "http://localhost:7398" {
+		t.Errorf("a test stand-in outside production: %s", got)
+	}
+	t.Setenv("APP_ENV", "production")
+	if got := MicrosoftAuthority(); got != "https://login.microsoftonline.com" {
+		t.Errorf("plain http in production: %s", got)
+	}
+	t.Setenv("MICROSOFT_AUTHORITY", "https://login.microsoftonline.us")
+	if got := MicrosoftAuthorizeURL("common"); got != "https://login.microsoftonline.us/common/oauth2/v2.0/authorize" {
+		t.Errorf("a national cloud: %s", got)
+	}
+}

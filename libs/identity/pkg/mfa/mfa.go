@@ -99,6 +99,9 @@ type Service struct {
 	Keys *Keys
 }
 
+// Clock is the service's time (Now, or the wall clock): when a second step was passed.
+func (s *Service) Clock() time.Time { return s.now() }
+
 func (s *Service) now() time.Time {
 	if s.Now != nil {
 		return s.Now().UTC()

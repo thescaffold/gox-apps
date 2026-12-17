@@ -174,7 +174,7 @@ func (s *AuthService) VerifyCredentials(handle, password string) (*user.User, er
 // sid, when given, is the device session the tokens belong to (V0-15): it goes in their claims, so
 // signing that session out ends them at once (revocation.Check).
 func (s *AuthService) IssueTokens(u *user.User, clientId, workspaceId string, sid ...string) (accessToken, refreshToken string, err error) {
-	claims := withSession(s.buildClaims(u, clientId, workspaceId), sid)
+	claims := s.withSession(s.buildClaims(u, clientId, workspaceId), sid)
 	accessToken, err = auth.Sign(claims, s.jwtSecret(), accessExpiry)
 	if err != nil {
 		return "", "", err
@@ -202,15 +202,55 @@ func (s *AuthService) IssueTokens(u *user.User, clientId, workspaceId string, si
 // refresh token per call would fill the table with credentials nobody holds.
 // sid, when given, is the device session it belongs to (see IssueTokens).
 func (s *AuthService) IssueAccessToken(u *user.User, clientId, workspaceId string, sid ...string) (string, error) {
-	return auth.Sign(withSession(s.buildClaims(u, clientId, workspaceId), sid), s.jwtSecret(), accessExpiry)
+	return auth.Sign(s.withSession(s.buildClaims(u, clientId, workspaceId), sid), s.jwtSecret(), accessExpiry)
 }
 
-// withSession names the device session in claims ("sid") when there is one.
-func withSession(claims map[string]any, sid []string) map[string]any {
-	if len(sid) > 0 && sid[0] != "" {
-		claims["sid"] = sid[0]
+// withSession names the device session in claims ("sid") when there is one, with how its second
+// sign-in step was passed and when ("amr", "auth_time"), so a token re-minted from the session
+// (refresh, a workspace switch) keeps them.
+func (s *AuthService) withSession(claims map[string]any, sid []string) map[string]any {
+	if len(sid) == 0 || sid[0] == "" {
+		return claims
+	}
+	claims["sid"] = sid[0]
+	if s.db == nil || s.db.DB == nil {
+		return claims
+	}
+	var row struct {
+		Amr      string
+		AuthTime *time.Time
+	}
+	if err := s.db.DB.Raw(`SELECT "amr", "auth_time" FROM "IdentityDeviceSessions" WHERE "id" = ?`, sid[0]).Scan(&row).Error; err != nil {
+		return claims
+	}
+	if row.Amr != "" {
+		claims["amr"] = strings.Split(row.Amr, ",")
+	}
+	if row.AuthTime != nil {
+		claims["auth_time"] = row.AuthTime.Unix()
 	}
 	return claims
+}
+
+// MarkSession records that device session sid passed its second step with method (mfa.Method*)
+// at at; "" clears it (a new sign-in on the same device starts with nothing).
+func (s *AuthService) MarkSession(sid, method string, at time.Time) error {
+	if sid == "" || s.db == nil || s.db.DB == nil {
+		return nil
+	}
+	if method == "" {
+		return s.db.DB.Exec(`UPDATE "IdentityDeviceSessions" SET "amr" = '', "auth_time" = NULL WHERE "id" = ?`, sid).Error
+	}
+	return s.db.DB.Exec(`UPDATE "IdentityDeviceSessions" SET "amr" = ?, "auth_time" = ? WHERE "id" = ?`, AMR(method), at.UTC(), sid).Error
+}
+
+// AMR is the amr value for a second-step method: "otp" for an authenticator app, "webauthn"
+// for a security key or passkey, "recovery" for a recovery code.
+func AMR(method string) string {
+	if method == mfa.MethodTOTP {
+		return "otp"
+	}
+	return method
 }
 
 // ErrSecondFactorRequired: the person has two-factor authentication, so a

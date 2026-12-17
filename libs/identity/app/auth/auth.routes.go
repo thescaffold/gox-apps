@@ -44,6 +44,7 @@ var ROUTES = router.ForRoutes(
 	router.Post("/mfa/verify/key", []any{AuthController{}, "MfaKeyOptions"}),
 	router.Get("/mfa", []any{AuthController{}, "MfaStatus"}, requireUser()...),
 	router.Post("/mfa/challenge", []any{AuthController{}, "MfaStepUp"}, requireUser()...),
+	router.Post("/mfa/reauth", []any{AuthController{}, "MfaReauth"}, requireUser()...),
 	router.Post("/mfa/totp", []any{AuthController{}, "MfaTotpStart"}, requireUser()...),
 	router.Post("/mfa/totp/confirm", []any{AuthController{}, "MfaTotpConfirm"}, requireUser()...),
 	router.Post("/mfa/keys", []any{AuthController{}, "MfaKeyStart"}, requireUser()...),

@@ -23,6 +23,10 @@ type DeviceSession struct {
 	SsoConnectionId string `gorm:"column:sso_connection_id;type:varchar(36);default:''" json:"-"`
 	SsoNameId       string `gorm:"column:sso_name_id;type:text;default:''"              json:"-"`
 	SsoSessionIndex string `gorm:"column:sso_session_index;type:text;default:''"        json:"-"`
+	// Amr and AuthTime: how the session's second step was passed ("otp", "webauthn",
+	// "recovery"; "" for none) and when, carried in its tokens (amr, auth_time).
+	Amr      string     `gorm:"column:amr;type:varchar(64);default:''" json:"-"`
+	AuthTime *time.Time `gorm:"column:auth_time;type:timestamp"        json:"-"`
 }
 
 func (DeviceSession) TableName() string { return "IdentityDeviceSessions" }

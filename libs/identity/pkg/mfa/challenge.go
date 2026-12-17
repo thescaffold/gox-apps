@@ -174,11 +174,17 @@ func (s *Service) CompleteSignIn(ctx context.Context, token string, p Proof) (Co
 
 // Prove checks a re-verification for userID (from StartStepUp).
 func (s *Service) Prove(ctx context.Context, userID, token string, p Proof) error {
-	if token == "" {
-		return ErrNoProof
-	}
-	_, err := s.complete(ctx, token, PurposeStepUp, userID, p)
+	_, err := s.ProveMethod(ctx, userID, token, p)
 	return err
+}
+
+// ProveMethod is Prove, answering with the method the proof passed with (Method*).
+func (s *Service) ProveMethod(ctx context.Context, userID, token string, p Proof) (string, error) {
+	if token == "" {
+		return "", ErrNoProof
+	}
+	done, err := s.complete(ctx, token, PurposeStepUp, userID, p)
+	return done.Method, err
 }
 
 func (s *Service) complete(ctx context.Context, token, purpose, userID string, p Proof) (Completed, error) {

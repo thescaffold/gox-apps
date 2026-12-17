@@ -131,6 +131,17 @@ func TestInvitations(t *testing.T) {
 	if out := decode(t, c.Invite(&appinvitation.InviteReq{Ctx: as(admin), Emails: []string{*dana.Ref}, Role: "owner"})); out.code != 403 {
 		t.Fatalf("an admin invites an owner: %d", out.code)
 	}
+	// The host's invite guard sees only the addresses not yet in the workspace, and refuses
+	// them all with its own status and code.
+	var asked []string
+	invitation.SetInviteGuard(func(_ *gorm.DB, _ string, emails []string) error { asked = emails; return seatLimit{} })
+	if out := decode(t, c.Invite(&appinvitation.InviteReq{Ctx: as(owner), Emails: []string{*dana.Ref + ", " + *member.Ref}, Role: "member"})); out.code != 402 || out.body["code"] != "quota_exceeded" {
+		t.Fatalf("no seat left: %d %v", out.code, out.body)
+	}
+	if len(asked) != 1 || asked[0] != strings.ToLower(*dana.Ref) {
+		t.Fatalf("the guard is asked about %v", asked)
+	}
+	invitation.SetInviteGuard(nil)
 	out := decode(t, c.Invite(&appinvitation.InviteReq{Ctx: as(owner), Emails: []string{strings.ToUpper(*dana.Ref) + ", " + *member.Ref}, Role: "member"}))
 	if out.code != 201 || len(out.data()["invited"].([]any)) != 1 || len(out.data()["alreadyMembers"].([]any)) != 1 {
 		t.Fatalf("invite: %d %v", out.code, out.body)

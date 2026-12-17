@@ -3,7 +3,8 @@
 // shareable link, accepted by anyone signed in. Both expire after a week and
 // can be revoked. Only an owner or admin invites, never above their own role
 // (org.CheckGrant). The host may refuse a join (SetJoinGuard: a plan's seat
-// limit) inside the accepting transaction.
+// limit) inside the accepting transaction, and refuse email invitations before
+// they are sent (SetInviteGuard: no seat left for them).
 //
 // An email invitation's token is kept only as a hash. The link's token is
 // sealed (IDENTITY_TOKEN_KEY) so owners and admins can copy it again.
@@ -92,7 +93,18 @@ var (
 	mu       sync.RWMutex
 	observer func(context.Context, Event)
 	guard    func(tx *gorm.DB, workspaceID, seat string) error
+	invGuard func(tx *gorm.DB, workspaceID string, emails []string) error
 )
+
+// SetInviteGuard registers the host's check before email invitations are sent
+// to emails (the addresses not yet in the workspace; an open invitation to one
+// of them is replaced, not added). It runs inside the inviting transaction; its
+// error refuses them all. A shareable link is not checked here: SetJoinGuard is.
+func SetInviteGuard(f func(tx *gorm.DB, workspaceID string, emails []string) error) {
+	mu.Lock()
+	invGuard = f
+	mu.Unlock()
+}
 
 // SetObserver registers the host's recorder (nil turns it off).
 func SetObserver(f func(context.Context, Event)) { mu.Lock(); observer = f; mu.Unlock() }
@@ -220,6 +232,22 @@ func (s *Service) Invite(ctx context.Context, ws, clientID, actorID string, emai
 	}
 	now := s.now()
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		mu.RLock()
+		ig := invGuard
+		mu.RUnlock()
+		if ig != nil {
+			var fresh []string
+			for _, e := range list {
+				if !isMember[e] {
+					fresh = append(fresh, e)
+				}
+			}
+			if len(fresh) > 0 {
+				if err := ig(tx, ws, fresh); err != nil {
+					return err
+				}
+			}
+		}
 		for _, e := range list {
 			if isMember[e] {
 				members = append(members, e)

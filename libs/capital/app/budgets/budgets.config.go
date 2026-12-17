@@ -62,6 +62,7 @@ var (
 	catalogs   = map[string]*budget.Catalog{}
 	authorizer Authorizer
 	stepUp     StepUp
+	members    engine.Members
 	publisher  engine.Publisher
 	collector  *collect.Collector
 	clock      = time.Now
@@ -103,6 +104,25 @@ func SetStepUp(s StepUp) {
 	mu.Lock()
 	defer mu.Unlock()
 	stepUp = s
+}
+
+// SetMembers sets how the host counts a workspace's members, the floor of its seat limit
+// (engine.WithMembers). With none, only the seats held are a floor.
+func SetMembers(m engine.Members) {
+	mu.Lock()
+	defer mu.Unlock()
+	members = m // read at each call: the built engine stays as it is
+}
+
+// countMembers is the engine's Members: the host's, if it set one.
+func countMembers(ctx context.Context, ws, product string) (int, error) {
+	mu.Lock()
+	m := members
+	mu.Unlock()
+	if m == nil {
+		return 0, nil
+	}
+	return m(ctx, ws, product)
 }
 
 // steppedUp runs the host's step-up check, if it set one.
@@ -189,6 +209,7 @@ func Engine(db *gorm.DB) (*engine.Engine, error) {
 	}
 	e.WithClock(func() time.Time { return clock() })
 	e.WithPublisher(publish)
+	e.WithMembers(countMembers)
 	built, builtOn = e, db
 	return e, nil
 }

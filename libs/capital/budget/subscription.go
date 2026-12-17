@@ -50,6 +50,11 @@ type Subscription struct {
 	Card        bool   `json:"card"`
 	// Addons are the add-on budgets turned on, by budget name, with their band key (BG-28).
 	Addons map[string]string `json:"addons,omitempty"`
+	// Seats is the most members the workspace may have: the seats it picked (Origine D-382,
+	// Octopus BL-8). 0 is no limit: a product that sells no seats, or a workspace from before.
+	Seats int `json:"seats,omitempty"`
+	// NextSeats is a smaller seat count waiting for renewal, as NextBandKey is for a band.
+	NextSeats int `json:"nextSeats,omitempty"`
 
 	TrialEnds time.Time `json:"trialEnds,omitempty"`
 	GraceEnds time.Time `json:"graceEnds,omitempty"`
@@ -141,13 +146,24 @@ func (s *Subscription) Paid(now time.Time) ([]Event, error) {
 // Downgrade sets a smaller band for the next renewal (BG-13); Renewed applies it.
 func (s *Subscription) Downgrade(band Band) { s.NextBandKey = band.Key }
 
-// Renewed applies a waiting downgrade at the start of a month and returns the band key the
-// new month runs on.
+// Renewed applies a waiting downgrade and a waiting smaller seat count at the start of a month
+// and returns the band key the new month runs on.
 func (s *Subscription) Renewed() string {
 	if s.NextBandKey != "" {
 		s.BandKey, s.NextBandKey = s.NextBandKey, ""
 	}
+	if s.NextSeats > 0 {
+		s.Seats, s.NextSeats = s.NextSeats, 0
+	}
 	return s.BandKey
+}
+
+// SeatsAtRenewal is the seat limit the next month starts with.
+func (s *Subscription) SeatsAtRenewal() int {
+	if s.NextSeats > 0 {
+		return s.NextSeats
+	}
+	return s.Seats
 }
 
 // Tick moves the subscription along at now: trial reminders, the trial's end, the grace's end,

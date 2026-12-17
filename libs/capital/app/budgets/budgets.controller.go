@@ -47,6 +47,10 @@ func fail(err error) types.Output {
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_required")
 	case errors.Is(err, engine.ErrBandTooSmall):
 		return response.ErrorCode(title, msg, http.StatusConflict, "band_too_small")
+	case errors.Is(err, engine.ErrSeatsTooFew):
+		return response.ErrorCode(title, msg, http.StatusConflict, "seats_too_few")
+	case errors.Is(err, engine.ErrNoSeats):
+		return response.ErrorCode(title, msg, http.StatusBadRequest, "no_seats")
 	case errors.Is(err, budget.ErrInvalid):
 		return response.ErrorCode(title, msg, http.StatusBadRequest, "invalid")
 	case errors.Is(err, budget.ErrState):
@@ -143,7 +147,7 @@ func (c *BudgetController) Subscribe(dto *SubscribeDto) types.Output {
 			currency = v
 		}
 	}
-	sub, err := e.Subscribe(ctx, dto.NTX.WorkspaceID, prod, dto.Band, engine.Options{Currency: currency, Policy: budget.Policy(dto.Policy)})
+	sub, err := e.Subscribe(ctx, dto.NTX.WorkspaceID, prod, dto.Band, engine.Options{Currency: currency, Policy: budget.Policy(dto.Policy), Seats: dto.Seats})
 	if err != nil {
 		return fail(err)
 	}
@@ -170,6 +174,19 @@ func (c *BudgetController) Downgrade(dto *BandDto) types.Output {
 		return fail(err)
 	}
 	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "downgrade at renewal")
+}
+
+// Change moves to a band and a seat limit together (engine.Change): what is bigger starts now,
+// what is smaller at renewal.
+func (c *BudgetController) Change(dto *ChangeDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if err := e.Change(ctx, dto.NTX.WorkspaceID, prod, dto.Band, dto.Seats); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "changed")
 }
 
 func (c *BudgetController) SetPolicy(dto *PolicyDto) types.Output {

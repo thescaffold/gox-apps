@@ -213,6 +213,16 @@ func (c *Catalog) ComposedKey(b Band, currency string, amount int64) (string, bo
 	return key, true
 }
 
+// SeatSKU is the item sold as seats at t (the first SeatDay item), if the catalogue sells seats.
+func (c *Catalog) SeatSKU(t time.Time) (string, bool) {
+	for _, it := range c.Items {
+		if it.Kind == SeatDay && it.activeAt(t) {
+			return it.SKU, true
+		}
+	}
+	return "", false
+}
+
 // Composable is budget's composable band, if the catalogue has one.
 func (c *Catalog) Composable(budget string) (Band, bool) {
 	for _, b := range c.Bands {

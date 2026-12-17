@@ -31,7 +31,15 @@ var (
 	ErrCardRequired   = errors.New("budget: a card is required")
 	// ErrBandTooSmall: the band is less than a month of what the workspace holds (Floor).
 	ErrBandTooSmall = errors.New("budget: band too small for what is held")
+	// ErrSeatsTooFew: a seat limit below the members the workspace has or the seats it holds.
+	ErrSeatsTooFew = errors.New("budget: fewer seats than members")
+	// ErrNoSeats: the product sells no seats, so it has no seat limit.
+	ErrNoSeats = errors.New("budget: the product sells no seats")
 )
+
+// Members counts a workspace's members for product: a seat limit is never set below it. The host
+// sets it (WithMembers); without one, the seats held are the only floor.
+type Members func(ctx context.Context, ws, product string) (int, error)
 
 // Publisher is called for each event inside the transaction that made it (an outbox).
 type Publisher func(tx *gorm.DB, ev budget.Event) error
@@ -42,6 +50,7 @@ type Engine struct {
 	catalogs map[string]*budget.Catalog
 	now      func() time.Time
 	publish  Publisher
+	members  Members
 }
 
 // New validates the catalogues and returns an engine on db.
@@ -71,6 +80,9 @@ func (e *Engine) WithDB(db *gorm.DB) *Engine {
 // WithPublisher sets a publisher called with every event in its transaction. Events are
 // stored in CapitalBudgetEvents either way (Unpublished, MarkPublished).
 func (e *Engine) WithPublisher(p Publisher) *Engine { e.publish = p; return e }
+
+// WithMembers sets how the engine counts a workspace's members (the floor of its seat limit).
+func (e *Engine) WithMembers(m Members) *Engine { e.members = m; return e }
 
 // Catalog is product's catalogue.
 func (e *Engine) Catalog(product string) (*budget.Catalog, error) {
@@ -380,6 +392,8 @@ type Options struct {
 	Policy   budget.Policy // "" is halt
 	// AllowHidden lets a hidden band be used (Origine's Free for organizations already on it).
 	AllowHidden bool
+	// Seats is the seat limit picked (Subscription.Seats); 0 is none.
+	Seats int
 }
 
 // Subscribe starts ws on band: a 14-day trial without a card, or a free band at once.
@@ -400,6 +414,19 @@ func (e *Engine) Subscribe(ctx context.Context, ws, product, bandKey string, o O
 	a, err := budget.Open(cat, ws, band, o.Currency, o.Policy, sub.State == budget.StateTrial, now)
 	if err != nil {
 		return nil, err
+	}
+	if o.Seats != 0 {
+		sku, ok := cat.SeatSKU(now)
+		if !ok {
+			return nil, ErrNoSeats
+		}
+		if o.Seats < 1 {
+			return nil, fmt.Errorf("%w: at least one seat", budget.ErrInvalid)
+		}
+		if err := e.seatsFit(ctx, ws, product, cat, band, a, sku, o.Seats, now); err != nil {
+			return nil, err
+		}
+		sub.Seats = o.Seats
 	}
 	err = e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		data, _ := json.Marshal(sub)
@@ -638,70 +665,204 @@ func (e *Engine) AddCard(ctx context.Context, ws, product string) error {
 // Upgrade moves to a bigger band now (BG-13). In a trial it changes the band only (the trial
 // cap stays); otherwise it charges the difference for the rest of the month.
 func (e *Engine) Upgrade(ctx context.Context, ws, product, bandKey string) error {
-	return e.do(ctx, ws, product, func(s *state) error {
-		band, ok := s.cat.Band(bandKey)
-		if !ok || band.Budget != budget.BandBudget || band.Hidden || band.Composable {
-			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+	return e.do(ctx, ws, product, func(s *state) error { return s.upgrade(bandKey) })
+}
+
+func (s *state) upgrade(bandKey string) error {
+	band, ok := s.cat.Band(bandKey)
+	if !ok || band.Budget != budget.BandBudget || band.Hidden || band.Composable {
+		return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+	}
+	a := s.accounts[budget.BandBudget]
+	if a == nil {
+		return ErrNoSubscription
+	}
+	if err := fitsHeld(s.cat, band, s.heldWithSeats(a, s.sub.Seats), a.Currency, s.now); err != nil {
+		return err
+	}
+	if s.sub.State == budget.StateTrial {
+		amount, ok := band.AmountIn(a.Currency, s.cat.Currency)
+		if !ok || amount <= a.BandAmount {
+			return fmt.Errorf("%w: %s is not bigger than %s", budget.ErrInvalid, bandKey, a.BandKey)
 		}
-		a := s.accounts[budget.BandBudget]
-		if a == nil {
-			return ErrNoSubscription
-		}
-		if err := fits(s.cat, band, a, s.now); err != nil {
-			return err
-		}
-		if s.sub.State == budget.StateTrial {
-			amount, ok := band.AmountIn(a.Currency, s.cat.Currency)
-			if !ok || amount <= a.BandAmount {
-				return fmt.Errorf("%w: %s is not bigger than %s", budget.ErrInvalid, bandKey, a.BandKey)
-			}
-			s.sub.BandKey = band.Key
-			s.emit(a.TrialUpgrade(s.cat, band, amount, s.now)...)
-			return nil
-		}
-		charge, ev, err := a.Upgrade(s.cat, band, s.now)
-		if err != nil {
-			return err
-		}
-		s.sub.BandKey, s.sub.NextBandKey = band.Key, ""
-		s.emit(ev...)
-		s.charge(a, charge, budget.ChargeUpgrade, band.Key+"@"+s.now.Format(time.RFC3339), s.now)
+		s.sub.BandKey = band.Key
+		s.emit(a.TrialUpgrade(s.cat, band, amount, s.now)...)
 		return nil
-	})
+	}
+	charge, ev, err := a.Upgrade(s.cat, band, s.now)
+	if err != nil {
+		return err
+	}
+	s.sub.BandKey, s.sub.NextBandKey = band.Key, ""
+	s.emit(ev...)
+	s.charge(a, charge, budget.ChargeUpgrade, band.Key+"@"+s.now.Format(time.RFC3339), s.now)
+	return nil
 }
 
 // Downgrade sets a smaller band from the next month (BG-13).
 func (e *Engine) Downgrade(ctx context.Context, ws, product, bandKey string) error {
+	return e.do(ctx, ws, product, func(s *state) error { return s.downgrade(bandKey) })
+}
+
+func (s *state) downgrade(bandKey string) error {
+	band, ok := s.cat.Band(bandKey)
+	cur, _ := s.cat.Band(s.sub.BandKey)
+	if !ok || band.Budget != budget.BandBudget || band.Hidden || band.Composable {
+		return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+	}
+	smaller, err := s.smaller(band, cur)
+	if err != nil {
+		return err
+	}
+	if !smaller {
+		return fmt.Errorf("%w: %s is not smaller than %s", budget.ErrInvalid, bandKey, cur.Key)
+	}
+	if a := s.accounts[budget.BandBudget]; a != nil {
+		// against what the next month holds: a smaller seat limit waiting for renewal counts
+		if err := fitsHeld(s.cat, band, s.heldWithSeats(a, s.sub.SeatsAtRenewal()), a.Currency, s.now); err != nil {
+			return err
+		}
+	}
+	s.sub.Downgrade(band)
+	return nil
+}
+
+// smaller is whether band is smaller than cur, compared in the account's currency where both
+// have a price in it (a composed budget is priced in one currency only), else in the catalogue's.
+func (s *state) smaller(band, cur budget.Band) (bool, error) {
+	smaller := band.Amount < cur.Amount
+	if a := s.accounts[budget.BandBudget]; a != nil {
+		to, ok1 := band.AmountIn(a.Currency, s.cat.Currency)
+		from, ok2 := cur.AmountIn(a.Currency, s.cat.Currency)
+		if !ok1 {
+			return false, fmt.Errorf("%w: %s in %s", budget.ErrNoPrice, band.Key, a.Currency)
+		}
+		if ok2 {
+			smaller = to < from
+		}
+	}
+	return smaller, nil
+}
+
+// SetSeats sets ws's seat limit (Subscription.Seats): more seats at once, fewer from the next
+// renewal. It is never below the workspace's members or the seats it holds, and more seats must
+// fit the band (a month of each seat beyond what the band includes).
+func (e *Engine) SetSeats(ctx context.Context, ws, product string, seats int) error {
+	return e.do(ctx, ws, product, func(s *state) error { return s.setSeats(ctx, seats) })
+}
+
+func (s *state) setSeats(ctx context.Context, seats int) error {
+	sku, ok := s.cat.SeatSKU(s.now)
+	if !ok {
+		return ErrNoSeats
+	}
+	if seats < 1 {
+		return fmt.Errorf("%w: at least one seat", budget.ErrInvalid)
+	}
+	a := s.accounts[budget.BandBudget]
+	if a == nil {
+		return ErrNoSubscription
+	}
+	cur := s.sub.Seats
+	if cur == 0 || seats >= cur {
+		band, _ := s.cat.Band(s.sub.BandKey)
+		if err := s.e.seatsFit(ctx, s.sub.Workspace, s.sub.Product, s.cat, band, a, sku, seats, s.now); err != nil {
+			return err
+		}
+		s.sub.Seats, s.sub.NextSeats = seats, 0
+		return nil
+	}
+	if err := s.e.notBelowMembers(ctx, s.sub.Workspace, s.sub.Product, a, sku, seats); err != nil {
+		return err
+	}
+	s.sub.NextSeats = seats
+	return nil
+}
+
+// Change moves ws to bandKey and seats together, in the order that lets both fit: a bigger band
+// before more seats, fewer seats before a smaller band. bandKey "" or the current band keeps the
+// band; seats 0 keeps the seat limit.
+func (e *Engine) Change(ctx context.Context, ws, product, bandKey string, seats int) error {
 	return e.do(ctx, ws, product, func(s *state) error {
+		if bandKey == "" || bandKey == s.sub.BandKey {
+			if bandKey == s.sub.BandKey && s.sub.NextBandKey != "" {
+				s.sub.NextBandKey = "" // staying: a waiting downgrade is dropped
+			}
+			if seats == 0 {
+				return nil
+			}
+			return s.setSeats(ctx, seats)
+		}
 		band, ok := s.cat.Band(bandKey)
 		cur, _ := s.cat.Band(s.sub.BandKey)
-		if !ok || band.Budget != budget.BandBudget || band.Hidden || band.Composable {
+		if !ok || band.Budget != budget.BandBudget {
 			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
 		}
-		// compared in the account's currency where both have a price in it (a composed budget
-		// is priced in one currency only), else in the catalogue's
-		smaller := band.Amount < cur.Amount
-		if a := s.accounts[budget.BandBudget]; a != nil {
-			to, ok1 := band.AmountIn(a.Currency, s.cat.Currency)
-			from, ok2 := cur.AmountIn(a.Currency, s.cat.Currency)
-			if !ok1 {
-				return fmt.Errorf("%w: %s in %s", budget.ErrNoPrice, bandKey, a.Currency)
-			}
-			if ok2 {
-				smaller = to < from
-			}
+		smaller, err := s.smaller(band, cur)
+		if err != nil {
+			return err
 		}
-		if !smaller {
-			return fmt.Errorf("%w: %s is not smaller than %s", budget.ErrInvalid, bandKey, cur.Key)
-		}
-		if a := s.accounts[budget.BandBudget]; a != nil {
-			if err := fits(s.cat, band, a, s.now); err != nil {
-				return err
+		if smaller {
+			if seats != 0 {
+				if err := s.setSeats(ctx, seats); err != nil {
+					return err
+				}
 			}
+			return s.downgrade(bandKey)
 		}
-		s.sub.Downgrade(band)
-		return nil
+		if err := s.upgrade(bandKey); err != nil {
+			return err
+		}
+		if seats == 0 {
+			return nil
+		}
+		return s.setSeats(ctx, seats)
 	})
+}
+
+// seatsFit checks a seat limit of seats against ws's members and band: the band must cover a
+// month of the seats (beyond what it includes) with everything else held.
+func (e *Engine) seatsFit(ctx context.Context, ws, product string, cat *budget.Catalog, band budget.Band, a *budget.Account, sku string, seats int, now time.Time) error {
+	if err := e.notBelowMembers(ctx, ws, product, a, sku, seats); err != nil {
+		return err
+	}
+	held := make(map[string]int64, len(a.Held)+1)
+	for k, v := range a.Held {
+		held[k] = v
+	}
+	held[sku] = max(held[sku], int64(seats)*budget.Micro)
+	return fitsHeld(cat, band, held, a.Currency, now)
+}
+
+// notBelowMembers refuses a seat limit below the members (as the host counts them) or the seats held.
+func (e *Engine) notBelowMembers(ctx context.Context, ws, product string, a *budget.Account, sku string, seats int) error {
+	least := int((a.Held[sku] + budget.Micro - 1) / budget.Micro)
+	if e.members != nil {
+		n, err := e.members(ctx, ws, product)
+		if err != nil {
+			return err
+		}
+		least = max(least, n)
+	}
+	if seats < least {
+		return fmt.Errorf("%w: %d seats, %d members", ErrSeatsTooFew, seats, least)
+	}
+	return nil
+}
+
+// heldWithSeats is what a holds, with a seat limit of seats held in full: the seats picked are
+// paid for whether or not each is taken (0 is no limit: what is held).
+func (s *state) heldWithSeats(a *budget.Account, seats int) map[string]int64 {
+	sku, ok := s.cat.SeatSKU(s.now)
+	if !ok || seats == 0 {
+		return a.Held
+	}
+	held := make(map[string]int64, len(a.Held)+1)
+	for k, v := range a.Held {
+		held[k] = v
+	}
+	held[sku] = int64(seats) * budget.Micro
+	return held
 }
 
 // SetPolicy sets what happens at 100% and the alert thresholds (nil keeps them) for a budget.
@@ -798,13 +959,18 @@ type Summary struct {
 
 // fits refuses band when it is below a month of what a holds.
 func fits(cat *budget.Catalog, band budget.Band, a *budget.Account, now time.Time) error {
-	floor, err := budget.Floor(cat, band, a.Held, a.Currency, now)
+	return fitsHeld(cat, band, a.Held, a.Currency, now)
+}
+
+// fitsHeld is fits for held in currency.
+func fitsHeld(cat *budget.Catalog, band budget.Band, held map[string]int64, currency string, now time.Time) error {
+	floor, err := budget.Floor(cat, band, held, currency, now)
 	if err != nil {
 		return err
 	}
-	amount, ok := band.AmountIn(a.Currency, cat.Currency)
+	amount, ok := band.AmountIn(currency, cat.Currency)
 	if !ok {
-		return fmt.Errorf("%w: %s in %s", budget.ErrNoPrice, band.Key, a.Currency)
+		return fmt.Errorf("%w: %s in %s", budget.ErrNoPrice, band.Key, currency)
 	}
 	if !band.Custom && amount < floor {
 		return fmt.Errorf("%w: %s is %d a month, what is held costs %d", ErrBandTooSmall, band.Key, amount, floor)

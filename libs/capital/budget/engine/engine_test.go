@@ -454,3 +454,65 @@ func TestComposedBudget(t *testing.T) {
 		t.Errorf("January after the downgrade: %s %d", a.BandKey, a.Amount)
 	}
 }
+
+// The seat limit (Origine D-382, Octopus BL-8): picked on subscribe, never below the members,
+// paid for by the band; more seats start now, fewer at renewal; Change orders band and seats so
+// both fit.
+func TestSeatLimit(t *testing.T) {
+	e, c := fixture(t)
+	members := 2
+	e.WithMembers(func(context.Context, string, string) (int, error) { return members, nil })
+	if _, err := e.Subscribe(ctx, "ws1", "origine", "o-any:USD:30", Options{Seats: 3}); !errors.Is(err, ErrBandTooSmall) {
+		t.Fatalf("3 seats at $12 are more than $30: %v", err)
+	}
+	if _, err := e.Subscribe(ctx, "ws1", "origine", "o-any:USD:30", Options{Seats: 1}); !errors.Is(err, ErrSeatsTooFew) {
+		t.Fatalf("1 seat for 2 members: %v", err)
+	}
+	sub, err := e.Subscribe(ctx, "ws1", "origine", "o-any:USD:30", Options{Seats: 2})
+	must(t, err)
+	if sub.Seats != 2 {
+		t.Fatalf("seats %d", sub.Seats)
+	}
+	if err := e.SetSeats(ctx, "ws1", "origine", 3); !errors.Is(err, ErrBandTooSmall) {
+		t.Fatalf("a third seat needs a bigger budget: %v", err)
+	}
+	must(t, e.Change(ctx, "ws1", "origine", "o-any:USD:40", 3))
+	s, err := e.Get(ctx, "ws1", "origine")
+	must(t, err)
+	if s.Subscription.Seats != 3 || s.Subscription.BandKey != "o-any:USD:40" {
+		t.Fatalf("after the change: %d seats on %s", s.Subscription.Seats, s.Subscription.BandKey)
+	}
+	if err := e.Change(ctx, "ws1", "origine", "o-any:USD:20", 1); !errors.Is(err, ErrSeatsTooFew) {
+		t.Fatalf("fewer seats than members: %v", err)
+	}
+	members = 1
+	if err := e.Change(ctx, "ws1", "origine", "o-any:USD:20", 3); !errors.Is(err, ErrBandTooSmall) {
+		t.Fatalf("$20 for 3 seats at $12: %v", err)
+	}
+	must(t, e.Change(ctx, "ws1", "origine", "o-any:USD:20", 1))
+	s, err = e.Get(ctx, "ws1", "origine")
+	must(t, err)
+	if sb := s.Subscription; sb.Seats != 3 || sb.NextSeats != 1 || sb.NextBandKey != "o-any:USD:20" {
+		t.Fatalf("fewer seats and a smaller budget wait for renewal: %+v", sb)
+	}
+	must(t, e.AddCard(ctx, "ws1", "origine"))
+	c.set(time.Date(2027, 1, 1, 0, 10, 0, 0, time.UTC))
+	s, err = e.Get(ctx, "ws1", "origine")
+	must(t, err)
+	if sb := s.Subscription; sb.Seats != 1 || sb.NextSeats != 0 || sb.BandKey != "o-any:USD:20" {
+		t.Fatalf("January: %+v", sb)
+	}
+	if err := e.Change(ctx, "ws1", "origine", "", 2); !errors.Is(err, ErrBandTooSmall) {
+		t.Fatalf("two $12 seats on $20: %v", err)
+	}
+	must(t, e.Change(ctx, "ws1", "origine", "o-any:USD:24", 2))
+	s, _ = e.Get(ctx, "ws1", "origine")
+	if s.Subscription.Seats != 2 || s.Subscription.BandKey != "o-any:USD:24" {
+		t.Fatalf("a bigger budget and a seat more start now: %+v", s.Subscription)
+	}
+	_, err = e.Subscribe(ctx, "ws2", "envelope", "p-5", Options{})
+	must(t, err)
+	if err := e.SetSeats(ctx, "ws2", "envelope", 2); !errors.Is(err, ErrNoSeats) {
+		t.Fatalf("envelope sells no seats: %v", err)
+	}
+}

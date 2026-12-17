@@ -32,6 +32,17 @@ type SubscribeDto struct {
 	Band     string            `json:"band"`
 	Currency string            `json:"currency"`
 	Policy   string            `json:"policy"`
+	// Seats is the seat limit picked (0: none), for a product that sells seats.
+	Seats int `json:"seats"`
+}
+
+// ChangeDto moves to a band (a composed key for a budget of any amount) and a seat limit together;
+// "" keeps the band and 0 the seats.
+type ChangeDto struct {
+	NTX     ntxctx.NTXContext `context:"ntx"`
+	Product string            `json:"product"`
+	Band    string            `json:"band"`
+	Seats   int               `json:"seats"`
 }
 
 type BandDto struct {

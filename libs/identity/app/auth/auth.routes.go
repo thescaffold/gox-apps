@@ -39,6 +39,8 @@ var ROUTES = router.ForRoutes(
 	router.Delete("/sso/connection", []any{AuthController{}, "SsoDeleteConnection"}, requireUser()...),
 	router.Post("/sso/connection/sp-key", []any{AuthController{}, "SsoSpKey"}, requireUser()...),
 	router.Post("/secret/change", []any{AuthController{}, "ChangeSecret"}, requireUser()...),
+	// an initial password (pkg/account) changed with POST /login's change ticket, then signed in
+	router.Post("/secret/initial", []any{AuthController{}, "InitialSecret"}, requestInfo()...),
 	// Two-factor sign-in (U-S20, mfa.go): the second step, then the person's own setup and the policy.
 	router.Post("/mfa/verify", []any{AuthController{}, "MfaVerify"}, requestInfo()...),
 	router.Post("/mfa/verify/key", []any{AuthController{}, "MfaKeyOptions"}),

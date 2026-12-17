@@ -75,6 +75,7 @@ import (
 	"github.com/thescaffold/gox-packages/libs/core/services"
 	"github.com/thescaffold/gox-packages/libs/core/services/otp"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/account"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
@@ -383,6 +384,10 @@ func (c *AuthController) Login(dto *LoginDto) types.Output {
 		return response.Unauthorized(title,
 			c.lang.Translate("apps.identity.app.post.login.error.suspended", nil, pref))
 	}
+	// An initial password (pkg/account) is changed before anything is issued.
+	if out, stop := c.initialPasswordStep(u, dto.ClientId); stop {
+		return out
+	}
 	// A person with 2FA finishes at POST /mfa/verify; nothing is issued yet.
 	if out, stop := c.secondStep(u, dto.ClientId, dto.UserAgent, pref); stop {
 		return out
@@ -571,6 +576,10 @@ func (c *AuthController) ResetSecretUpdate(dto *ResetSecretUpdateDto) types.Outp
 	if _, err := c.userEntity.Update(&identityuser.User{Secret: &hashed}, `"id" = ?`, tok.UserID); err != nil {
 		return response.InternalServerError(title, err.Error())
 	}
+	// a password the person chose through their mailbox is no longer an initial one
+	if c.db != nil {
+		_ = c.db.DB.Exec(`DELETE FROM "IdentityAttributes" WHERE "user_id" = ? AND "key" = ?`, tok.UserID, account.AttrChangeRequired).Error
+	}
 
 	return response.Success(map[string]any{"id": tok.UserID, "ref": tok.Owner}, title,
 		c.lang.Translate("apps.identity.app.post.reset-secret.update.success", nil, pref), nil)
@@ -614,7 +623,7 @@ var createOnlyAttributeKeys = map[string]bool{"country": true, "currency": true}
 // and profile, never the facts the server holds about their account.
 var (
 	reservedMu             sync.RWMutex
-	reservedAttributeKeys  = map[string]bool{"closed_at": true, "suspended_at": true, "referrer_id": true}
+	reservedAttributeKeys  = map[string]bool{"closed_at": true, "suspended_at": true, "referrer_id": true, account.AttrChangeRequired: true}
 	reservedAttributeTypes = map[string]bool{"system": true, "security": true}
 )
 

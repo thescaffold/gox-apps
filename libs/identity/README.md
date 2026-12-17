@@ -90,6 +90,12 @@ With `IDENTITY_KEY_EXPIRY_REQUIRED=true`, `POST /keys` refuses a key with no `ex
 
 Sign-in, sign-up and passwordless routes refuse a missing `clientId` (400), and a session without one cannot create a workspace. An owner switches into their workspace from any client: the owner membership is recorded for that client.
 
+## Accounts made for someone (`pkg/account`)
+
+A product's administrator (a reseller's API) makes accounts and workspaces on someone's behalf, server-side: `account.New(db).CreateWithInitialPassword(ctx, name, email)` returns the account and a 20-character initial password, once (only its hash is kept); `ResetToInitialPassword(ctx, userID)` issues a new one; `CreateWorkspace(ctx, ownerID, clientID, name, handle, region)` and `AddToWorkspace(ctx, ws, userID, role)` (a seat role below owner) do what `POST /my/workspaces` and an accepted invitation do.
+
+An initial password is changed at the first sign-in. While the account carries the attribute `password_change_required`, `POST /login` with the password issues no session: it answers **403** with the code **`password_change_required`** and `details.changeTicket` (valid 15 minutes, signed with `JWT_SECRET`, tied to that password so it works once). `POST /secret/initial {changeTicket, secret}` sets the person's own password, clears the flag and signs them in as `/login` does (a second step first when they have one). A password reset through the mailbox also clears it. The attribute is reserved: `PATCH /attributes` can neither set nor remove it. Other sign-in methods (emailed code, providers, SSO) aren't affected.
+
 ## Sessions (`/account/sessions`)
 
 A person lists their own device sessions on every device with `GET /account/sessions` (browser and OS from the device's user agent, address, place, last use, `current` for this one) and signs one out with `DELETE /account/sessions/:id`, or every one but this with `POST /account/sessions/revoke-others`. Someone else's session is 404. Every token a sign-in or a device re-mint issues names its session (`sid`), and `revocation.Check` refuses it once the session is signed out, so it ends at once; a refreshed token keeps its `sid`. Sign-in routes record the client's address (`ntxctx.RequestInfo`: set `TRUSTED_PROXIES` behind a proxy); `auth.SetPlaceResolver(func(ip) string)` names its place (without one the list shows the address).

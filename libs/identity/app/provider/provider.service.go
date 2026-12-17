@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/awesome-goose/goose/types"
+
+	identityproviderpkg "github.com/thescaffold/gox-apps/libs/identity/pkg/provider"
 )
 
 type ProviderService struct {
@@ -19,13 +21,17 @@ type ProviderService struct {
 // comment) — never deployment-specific, unlike oauth_client_id/redirect_url.
 type builtInProviderSeed struct {
 	key, name, siteURL, scope, clientIDEnv string
+	// fromEnv: siteURL comes from the environment (Microsoft's tenant and authority), so a
+	// restart with other settings refreshes it on the existing row.
+	fromEnv bool
 }
 
 var builtInProviderSeeds = []builtInProviderSeed{
-	{"github", "GitHub", "https://github.com/login/oauth/authorize", "read:user user:email", "GITHUB_CLIENT_ID"},
-	{"gitlab", "GitLab", gitlabAuthorizeURL(), "read_user email", "GITLAB_CLIENT_ID"},
-	{"bitbucket", "Bitbucket", "https://bitbucket.org/site/oauth2/authorize", "account email", "BITBUCKET_CLIENT_ID"},
-	{"google", "Google", "https://accounts.google.com/o/oauth2/v2/auth", "openid email profile", "GOOGLE_CLIENT_ID"},
+	{"github", "GitHub", "https://github.com/login/oauth/authorize", "read:user user:email", "GITHUB_CLIENT_ID", false},
+	{"gitlab", "GitLab", gitlabAuthorizeURL(), "read_user email", "GITLAB_CLIENT_ID", false},
+	{"bitbucket", "Bitbucket", "https://bitbucket.org/site/oauth2/authorize", "account email", "BITBUCKET_CLIENT_ID", false},
+	{"google", "Google", "https://accounts.google.com/o/oauth2/v2/auth", "openid email profile", "GOOGLE_CLIENT_ID", false},
+	{"microsoft", "Microsoft", "", "openid email profile", "MICROSOFT_CLIENT_ID", true},
 }
 
 func gitlabAuthorizeURL() string {
@@ -57,6 +63,9 @@ func gitlabAuthorizeURL() string {
 func (s *ProviderService) Boot(_ types.Kernel) error {
 	baseURL := strings.TrimRight(os.Getenv("BASE_URL"), "/")
 	for _, seed := range builtInProviderSeeds {
+		if seed.key == "microsoft" {
+			seed.siteURL = identityproviderpkg.MicrosoftAuthorizeURL(identityproviderpkg.MicrosoftTenant())
+		}
 		clientID := os.Getenv(seed.clientIDEnv)
 		if clientID == "" {
 			continue
@@ -77,7 +86,7 @@ func (s *ProviderService) Boot(_ types.Kernel) error {
 
 		existing.OauthClientId = &clientID
 		existing.RedirectUrl = &redirectURL
-		if existing.SiteUrl == nil {
+		if existing.SiteUrl == nil || seed.fromEnv {
 			existing.SiteUrl = &seed.siteURL
 		}
 		if existing.Scope == nil {

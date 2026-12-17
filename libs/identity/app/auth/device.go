@@ -100,6 +100,8 @@ func (c *AuthController) bootstrapDevice(userId, clientId, userAgent, wantDevice
 		// signing in again renews the session (and its updated time, which orders the list)
 		_, _ = c.deviceSessionEntity.Update(&identitydevicesession.DeviceSession{ExpiresAt: &exp, ClientId: cp}, `"id" = ?`, existing.Id)
 		c.linkSSOSession(existing.Id, nil) // a single sign-on sign-in links it again
+		// a new sign-in starts with no second step recorded; one that has it records it next
+		_ = c.auth.MarkSession(existing.Id, "", time.Time{})
 		return dev.Id, existing.Id
 	}
 	sess := &identitydevicesession.DeviceSession{DeviceId: dev.Id, UserId: userId, Token: utils.Reference("SES", 32), ExpiresAt: &exp, ClientId: cp}

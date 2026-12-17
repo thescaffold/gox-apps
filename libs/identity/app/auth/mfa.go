@@ -9,6 +9,7 @@ import (
 
 	"github.com/awesome-goose/goose/types"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
+	identitypkg "github.com/thescaffold/gox-apps/libs/identity/pkg"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
@@ -188,6 +189,7 @@ func (c *AuthController) MfaVerify(dto *MfaVerifyDto) types.Output {
 		}
 	}
 	c.linkSSOSession(sessionID, saml)
+	_ = c.auth.MarkSession(sessionID, done.Method, c.mfa.Clock())
 	access, refresh, err := c.auth.IssueTokens(u, done.ClientID, workspaceID, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, "the sign-in could not be completed")
@@ -254,6 +256,37 @@ func (c *AuthController) MfaStepUp(dto *MfaDto) types.Output {
 		return mfaError(c.mfaTitle(dto.Ctx.Preference), err)
 	}
 	return response.Success(p, c.mfaTitle(dto.Ctx.Preference), "confirm it's you", nil)
+}
+
+// MfaReauth is POST /mfa/reauth: the signed-in person proves their second factor again (with a
+// challenge from POST /mfa/challenge), and this session's second step is renewed: its method and
+// time, which a fresh access token carries (amr, auth_time). A host that wants a recent security
+// key (Octopus's staff, every 8 hours) sends people here.
+func (c *AuthController) MfaReauth(dto *MfaProofDto) types.Output {
+	title := c.mfaTitle(dto.Ctx.Preference)
+	if out, ok := c.mfaReady(dto.Ctx); !ok {
+		return out
+	}
+	sid := sessionOf(dto.Ctx)
+	if sid == "" {
+		return response.BadRequest(title, "this sign-in has no session to renew; sign in again")
+	}
+	method, err := c.mfa.ProveMethod(context.Background(), dto.Ctx.UserID, dto.Challenge, dto.proof())
+	if err != nil {
+		return mfaError(title, err)
+	}
+	u, _ := c.userEntity.First(`"id" = ?`, dto.Ctx.UserID)
+	if u == nil || !c.usable(u.Id) {
+		return response.Unauthorized(title, "sign in again")
+	}
+	if err := c.auth.MarkSession(sid, method, c.mfa.Clock()); err != nil {
+		return response.InternalServerError(title, "the session could not be renewed; try again")
+	}
+	access, err := c.auth.IssueAccessToken(u, dto.Ctx.ClientID, dto.Ctx.WorkspaceID, sid)
+	if err != nil {
+		return response.InternalServerError(title, "the session could not be renewed; try again")
+	}
+	return response.Success(map[string]any{"accessToken": access, "amr": identitypkg.AMR(method)}, title, "confirmed", nil)
 }
 
 // reverify requires a re-verification once the caller has 2FA (adding or

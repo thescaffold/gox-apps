@@ -35,7 +35,7 @@ type ProviderController struct {
 // providerOrder is the explicit display order for the listing endpoints.
 // Mirrors TS hard-coded list — newer providers slot at the end via the
 // default-Infinity comparator.
-var providerOrder = map[string]int{"github": 0, "bitbucket": 1, "gitlab": 2, "google": 3}
+var providerOrder = map[string]int{"github": 0, "bitbucket": 1, "gitlab": 2, "google": 3, "microsoft": 4}
 
 func (c *ProviderController) OnRegister() {
 	c.Hydrate(c.entity, crud.Config[Provider, CreateProviderDto, UpdateProviderDto]{

@@ -50,6 +50,13 @@ Go/Goose microservice for authentication, authorisation, and user/workspace mana
 |----------|---------|-------------|
 | `JWT_SECRET` | `changeme` | JWT signing secret |
 | `HMAC_KEY` | `changeme-hmac` | HMAC signing key |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | Google sign-in (offered once the client id is set) |
+| `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | — | Microsoft sign-in, personal and work or school accounts (offered once the client id is set) |
+| `MICROSOFT_TENANT` | `common` | `organizations`, `consumers` or a tenant id narrows who can sign in |
+
+### Microsoft sign-in and verified addresses
+
+Identity finds or creates the account by email address, and a work account's `email` claim is whatever its tenant's admin entered. So `pkg/provider/microsoft.go` reads the profile from the ID token (`provider.ProfileOf`, a `TokenProfiler`) and accepts the address only where Microsoft vouches for it: a personal account (the consumers tenant), or a work or school account whose token carries `xms_edov` (the domain owner verified it). In the app registration, add the optional ID-token claims `email` and `xms_edov`; without them every work account is refused with "Microsoft hasn't verified this account's email address".
 
 ## Module
 
@@ -99,6 +106,10 @@ An initial password is changed at the first sign-in. While the account carries t
 ## Sessions (`/account/sessions`)
 
 A person lists their own device sessions on every device with `GET /account/sessions` (browser and OS from the device's user agent, address, place, last use, `current` for this one) and signs one out with `DELETE /account/sessions/:id`, or every one but this with `POST /account/sessions/revoke-others`. Someone else's session is 404. Every token a sign-in or a device re-mint issues names its session (`sid`), and `revocation.Check` refuses it once the session is signed out, so it ends at once; a refreshed token keeps its `sid`. Sign-in routes record the client's address (`ntxctx.RequestInfo`: set `TRUSTED_PROXIES` behind a proxy); `auth.SetPlaceResolver(func(ip) string)` names its place (without one the list shows the address).
+
+## How the second step was passed (`amr`, `auth_time`, `POST /mfa/reauth`)
+
+A session records how and when it last passed its second sign-in step, and every token minted for it (sign-in, refresh, switch, device re-mint) carries them: `amr` (`["otp"]` for an authenticator app, `["webauthn"]` for a security key, `["recovery"]` for a recovery code) and `auth_time` (Unix seconds). A sign-in without a second step clears them. A host that wants a recent factor of a kind (Octopus's back office wants a security key every 8 hours, and within 5 minutes before a destructive action) reads the claims and, when they fall short, sends the person through `POST /mfa/challenge` (and `POST /mfa/verify/key` for a key's options), then `POST /mfa/reauth` with the proof (`code`, `recoveryCode` or `assertion`): the session's method and time are renewed and the reply carries a fresh `accessToken` (same `sid`). Reauth needs a token with a session (400 otherwise); a challenge works once.
 
 ## SAML: signed requests and single logout (`pkg/sso`)
 

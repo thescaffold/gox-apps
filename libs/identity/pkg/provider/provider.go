@@ -12,15 +12,19 @@
 package provider
 
 import (
+	"errors"
 	"net/url"
 	"sync"
 )
 
 // Token carries the access/refresh pair returned by Exchange. Fields are
 // expressed as plain strings — providers normalize their own response shape.
+// IDToken is the OpenID Connect ID token, for providers that read the profile
+// from it (TokenProfiler).
 type Token struct {
 	AccessToken  string
 	RefreshToken string
+	IDToken      string
 	ExpiresIn    int
 	Scope        string
 	TokenType    string
@@ -43,6 +47,24 @@ type Provider interface {
 	Authorize(state, redirectURI string) string
 	Exchange(code, redirectURI string) (*Token, error)
 	Profile(token string) (*Profile, error)
+}
+
+// TokenProfiler is a Provider whose profile comes from the whole token (its
+// ID token's claims) rather than a profile call with the access token.
+type TokenProfiler interface {
+	ProfileFromToken(t *Token) (*Profile, error)
+}
+
+// ProfileOf is p's profile for t: from the token when p is a TokenProfiler,
+// else fetched with the access token.
+func ProfileOf(p Provider, t *Token) (*Profile, error) {
+	if t == nil {
+		return nil, errors.New("provider: no token")
+	}
+	if tp, ok := p.(TokenProfiler); ok {
+		return tp.ProfileFromToken(t)
+	}
+	return p.Profile(t.AccessToken)
 }
 
 // Registry holds the set of registered providers keyed by name.

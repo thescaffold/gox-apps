@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"errors"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -95,6 +96,7 @@ func (c *AuthorizeController) Boot(_ types.Kernel) error {
 	registry.Register(identityproviderpkg.NewGitLab())
 	registry.Register(identityproviderpkg.NewBitbucket())
 	registry.Register(identityproviderpkg.NewGoogle())
+	registry.Register(identityproviderpkg.NewMicrosoft())
 	c.SetRegistry(registry)
 	return nil
 }
@@ -107,6 +109,7 @@ var supportsState = map[string]bool{
 	"gitlab":    true,
 	"bitbucket": true,
 	"google":    true,
+	"microsoft": true,
 }
 
 // Authorize mirrors TS @Post(':provider/authorize') — the full OAuth login
@@ -154,8 +157,11 @@ func (c *AuthorizeController) Authorize(dto *AuthorizeProviderDto) types.Output 
 	if err != nil || tok == nil {
 		return response.BadRequest(title, "token exchange failed")
 	}
-	profile, err := prov.Profile(tok.AccessToken)
-	if err != nil || profile == nil {
+	profile, err := identityproviderpkg.ProfileOf(prov, tok)
+	if errors.Is(err, identityproviderpkg.ErrUnverifiedEmail) {
+		return response.BadRequest(title, "Microsoft hasn't verified this account's email address, so it can't be used to sign in")
+	}
+	if err != nil || profile == nil || profile.Email == "" {
 		return response.BadRequest(title, "profile fetch failed")
 	}
 

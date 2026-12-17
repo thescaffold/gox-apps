@@ -55,7 +55,7 @@ type OAuthLoginDto struct {
 // OAuthController hosts the OAuth surface — provider authorize redirects,
 // server/device initiate + auth-code + access-token, and final login.
 type OAuthController struct {
-	authService      *AuthService                       `inject:""`
+	authService      *AuthService                        `inject:""`
 	clientLogService *identityclientlog.ClientLogService `inject:""`
 	registry         *identityprovider.Registry
 }
@@ -99,7 +99,7 @@ func (c *OAuthController) Callback(dto *OAuthCallbackDto, ctx types.Context) typ
 	if err != nil {
 		return response.BadRequest("identity", err.Error())
 	}
-	profile, err := p.Profile(tok.AccessToken)
+	profile, err := identityprovider.ProfileOf(p, tok)
 	if err != nil {
 		return response.BadRequest("identity", err.Error())
 	}
@@ -244,7 +244,7 @@ func (c *OAuthController) Login(dto *OAuthLoginDto) types.Output {
 	if err != nil {
 		return response.BadRequest("identity", err.Error())
 	}
-	profile, err := p.Profile(tok.AccessToken)
+	profile, err := identityprovider.ProfileOf(p, tok)
 	if err != nil {
 		return response.BadRequest("identity", err.Error())
 	}

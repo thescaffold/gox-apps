@@ -51,6 +51,8 @@ func fail(err error) types.Output {
 		return response.ErrorCode(title, msg, http.StatusConflict, "seats_too_few")
 	case errors.Is(err, engine.ErrNoSeats):
 		return response.ErrorCode(title, msg, http.StatusBadRequest, "no_seats")
+	case errors.Is(err, engine.ErrCurrency):
+		return response.ErrorCode(title, msg, http.StatusBadRequest, "currency")
 	case errors.Is(err, budget.ErrInvalid):
 		return response.ErrorCode(title, msg, http.StatusBadRequest, "invalid")
 	case errors.Is(err, budget.ErrState):

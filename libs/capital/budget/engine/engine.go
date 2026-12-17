@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/thescaffold/gox-apps/libs/capital/budget"
@@ -35,6 +36,9 @@ var (
 	ErrSeatsTooFew = errors.New("budget: fewer seats than members")
 	// ErrNoSeats: the product sells no seats, so it has no seat limit.
 	ErrNoSeats = errors.New("budget: the product sells no seats")
+	// ErrCurrency: a composed budget in a currency other than the account's ("o-any:NGN:…" on a
+	// USD account). Its amount would otherwise be read at the band's rate in another currency.
+	ErrCurrency = errors.New("budget: the budget is in another currency than the account")
 )
 
 // Members counts a workspace's members for product: a seat limit is never set below it. The host
@@ -409,6 +413,9 @@ func (e *Engine) Subscribe(ctx context.Context, ws, product, bandKey string, o O
 	if (band.Hidden && !o.AllowHidden) || band.Custom || band.Composable { // a composable band is subscribed by a composed key
 		return nil, fmt.Errorf("%w: %s", ErrNotOffered, bandKey)
 	}
+	if err := sameCurrency(band, o.Currency, cat.Currency); err != nil {
+		return nil, err
+	}
 	now := e.now().UTC()
 	sub := budget.StartTrial(ws, product, band, now)
 	a, err := budget.Open(cat, ws, band, o.Currency, o.Policy, sub.State == budget.StateTrial, now)
@@ -677,6 +684,9 @@ func (s *state) upgrade(bandKey string) error {
 	if a == nil {
 		return ErrNoSubscription
 	}
+	if err := sameCurrency(band, a.Currency, s.cat.Currency); err != nil {
+		return err
+	}
 	if err := fitsHeld(s.cat, band, s.heldWithSeats(a, s.sub.Seats), a.Currency, s.now); err != nil {
 		return err
 	}
@@ -709,6 +719,11 @@ func (s *state) downgrade(bandKey string) error {
 	cur, _ := s.cat.Band(s.sub.BandKey)
 	if !ok || band.Budget != budget.BandBudget || band.Hidden || band.Composable {
 		return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+	}
+	if a := s.accounts[budget.BandBudget]; a != nil {
+		if err := sameCurrency(band, a.Currency, s.cat.Currency); err != nil {
+			return err
+		}
 	}
 	smaller, err := s.smaller(band, cur)
 	if err != nil {
@@ -894,6 +909,13 @@ func (e *Engine) AddonOn(ctx context.Context, ws, product, bandKey string) error
 		if !s.sub.Card || s.sub.State != budget.StateActive {
 			return ErrCardRequired
 		}
+		main := s.accounts[budget.BandBudget]
+		if main == nil {
+			return ErrNoSubscription
+		}
+		if err := sameCurrency(band, main.Currency, s.cat.Currency); err != nil {
+			return err
+		}
 		if s.sub.Addons == nil {
 			s.sub.Addons = map[string]string{}
 		}
@@ -910,7 +932,7 @@ func (e *Engine) AddonOn(ctx context.Context, ws, product, bandKey string) error
 			s.charge(cur, charge, budget.ChargeAddon, band.Key+"@"+s.now.Format(time.RFC3339), s.now)
 			return nil
 		}
-		a, err := budget.Open(s.cat, ws, band, s.accounts[budget.BandBudget].Currency, budget.PolicyHalt, false, s.now)
+		a, err := budget.Open(s.cat, ws, band, main.Currency, budget.PolicyHalt, false, s.now)
 		if err != nil {
 			return err
 		}
@@ -963,6 +985,21 @@ func fits(cat *budget.Catalog, band budget.Band, a *budget.Account, now time.Tim
 }
 
 // fitsHeld is fits for held in currency.
+// sameCurrency refuses a composed budget in a currency other than currency ("" is the catalogue's).
+func sameCurrency(band budget.Band, currency, catCurrency string) error {
+	cur, ok := band.ComposedCurrency()
+	if !ok {
+		return nil
+	}
+	if currency == "" {
+		currency = catCurrency
+	}
+	if !strings.EqualFold(cur, currency) {
+		return fmt.Errorf("%w: %s on a %s account", ErrCurrency, band.Key, strings.ToUpper(currency))
+	}
+	return nil
+}
+
 func fitsHeld(cat *budget.Catalog, band budget.Band, held map[string]int64, currency string, now time.Time) error {
 	floor, err := budget.Floor(cat, band, held, currency, now)
 	if err != nil {

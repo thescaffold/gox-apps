@@ -213,6 +213,16 @@ func (c *Catalog) ComposedKey(b Band, currency string, amount int64) (string, bo
 	return key, true
 }
 
+// ComposedCurrency is the currency a composed key names ("o-any:NGN:22000" is NGN); ok is false
+// for a band's own key.
+func (b Band) ComposedCurrency() (string, bool) {
+	parts := strings.Split(b.Key, ":")
+	if len(parts) != 3 {
+		return "", false
+	}
+	return strings.ToUpper(parts[1]), true
+}
+
 // SeatSKU is the item sold as seats at t (the first SeatDay item), if the catalogue sells seats.
 func (c *Catalog) SeatSKU(t time.Time) (string, bool) {
 	for _, it := range c.Items {

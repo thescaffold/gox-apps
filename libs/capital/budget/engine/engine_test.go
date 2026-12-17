@@ -61,9 +61,23 @@ func catalogs() []*budget.Catalog {
 			{Key: "p-5", Amount: budget.Dollars(5)},
 			{Key: "a-5", Budget: "assistant", Amount: budget.Dollars(5)},
 			{Key: "a-10", Budget: "assistant", Amount: budget.Dollars(10)},
+			{Key: "a-any", Budget: "assistant", Composable: true, Amount: budget.Dollars(5), Step: budget.Dollars(1), Max: budget.Dollars(1000)},
 		},
 	}
-	return []*budget.Catalog{origine, envelope}
+	ngn := func(v float64) map[string]int64 { return map[string]int64{"NGN": budget.Dollars(v)} }
+	// two currencies, with composable bands for the main budget and an add-on
+	naira := &budget.Catalog{
+		Product: "naira", Currency: "USD", TrialCap: budget.Dollars(5), TrialCapPrices: ngn(7000),
+		Items: []budget.Item{
+			{SKU: "minute", Kind: budget.Counted, Unit: "minute", Price: budget.Dollars(0.01), Prices: ngn(14), Halt: budget.BlockNew},
+			{SKU: "credit", Kind: budget.Counted, Unit: "credit", Budget: "assistant", Price: budget.Dollars(0.033), Prices: ngn(46), Halt: budget.BlockNew},
+		},
+		Bands: []budget.Band{
+			{Key: "n-any", Composable: true, Amount: budget.Dollars(5), Prices: ngn(7000), Step: budget.Dollars(1), StepPrices: ngn(1000), Max: budget.Dollars(1000), MaxPrices: ngn(1_000_000)},
+			{Key: "na-any", Budget: "assistant", Composable: true, Amount: budget.Dollars(5), Prices: ngn(7000), Step: budget.Dollars(1), StepPrices: ngn(1000), Max: budget.Dollars(1000), MaxPrices: ngn(1_000_000)},
+		},
+	}
+	return []*budget.Catalog{origine, envelope, naira}
 }
 
 func fixture(t *testing.T) (*Engine, *clock) {
@@ -328,6 +342,102 @@ func TestAssistantAddon(t *testing.T) {
 	}
 	if got := spent(t, e, "ws1", "envelope", ""); got != 0 {
 		t.Errorf("the band paid for credits: %d", got)
+	}
+}
+
+// A composed add-on budget (Envelope §32): turned on at any amount, raised now with a charge,
+// lowered from the next month, renewed at its amount, and only in the account's currency.
+func TestComposedAddon(t *testing.T) {
+	e, c := fixture(t)
+	_, err := e.Subscribe(ctx, "ws1", "envelope", "p-5", Options{})
+	must(t, err)
+	must(t, e.AddCard(ctx, "ws1", "envelope"))
+	events(t, e, "")
+	assistant := func() *budget.Account {
+		t.Helper()
+		s, err := e.Get(ctx, "ws1", "envelope")
+		must(t, err)
+		return s.Accounts["assistant"]
+	}
+
+	if err := e.AddonOn(ctx, "ws1", "envelope", "a-any:USD:4"); !errors.Is(err, ErrUnknownBand) {
+		t.Errorf("below the least: %v", err)
+	}
+	must(t, e.AddonOn(ctx, "ws1", "envelope", "a-any:USD:5"))
+	if ch := events(t, e, budget.EvChargeDue); len(ch) != 1 || ch[0]["reason"] != budget.ChargeAddon {
+		t.Errorf("add-on charge: %v", ch)
+	}
+	if a := assistant(); a == nil || a.BandKey != "a-any:USD:5" || a.BandAmount != budget.Dollars(5) {
+		t.Fatalf("add-on on: %+v", a)
+	}
+
+	c.set(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	must(t, e.AddonOn(ctx, "ws1", "envelope", "a-any:USD:12")) // raised: at once, with a charge
+	if ch := events(t, e, budget.EvChargeDue); len(ch) != 1 || ch[0]["reason"] != budget.ChargeAddon {
+		t.Errorf("raise charge: %v", ch)
+	}
+	if a := assistant(); a.BandKey != "a-any:USD:12" || a.BandAmount != budget.Dollars(12) {
+		t.Errorf("raised: %s %d", a.BandKey, a.BandAmount)
+	}
+	must(t, e.AddonOn(ctx, "ws1", "envelope", "a-any:USD:6")) // lowered: from the next month
+	if ch := events(t, e, budget.EvChargeDue); len(ch) != 0 {
+		t.Errorf("a lower add-on charged: %v", ch)
+	}
+	if a := assistant(); a.BandKey != "a-any:USD:12" {
+		t.Errorf("lowered at once: %s", a.BandKey)
+	}
+
+	c.set(time.Date(2027, 1, 1, 0, 10, 0, 0, time.UTC))
+	if a := assistant(); a == nil || a.BandKey != "a-any:USD:6" || a.Amount != budget.Dollars(6) {
+		t.Errorf("January's add-on: %+v", a)
+	}
+	must(t, e.Record(ctx, "ws1", "envelope", "credit", budget.Units(100), "q1")) // $3.30 of $6
+	d, _ := e.Check(ctx, "ws1", "envelope", "credit", budget.Micro)
+	if !d.Allow {
+		t.Errorf("credits within the add-on: %+v", d)
+	}
+	if got := spent(t, e, "ws1", "envelope", ""); got != 0 {
+		t.Errorf("the band paid for credits: %d", got)
+	}
+
+	must(t, e.AddonOff(ctx, "ws1", "envelope", "assistant"))
+	c.set(time.Date(2027, 2, 1, 0, 10, 0, 0, time.UTC))
+	if a := assistant(); a != nil && a.Period == "2027-02" {
+		t.Errorf("February's add-on after it was turned off: %+v", a)
+	}
+}
+
+// A composed budget is in one currency: another than the account's is refused, on subscribe,
+// a change and an add-on.
+func TestComposedCurrency(t *testing.T) {
+	e, _ := fixture(t)
+	if _, err := e.Subscribe(ctx, "ws1", "naira", "na-any:USD:5", Options{}); !errors.Is(err, ErrUnknownBand) {
+		t.Errorf("an add-on band as the main one: %v", err)
+	}
+	if _, err := e.Subscribe(ctx, "ws1", "naira", "n-any:USD:16", Options{Currency: "NGN"}); !errors.Is(err, ErrCurrency) {
+		t.Errorf("a dollar budget on a naira account: %v", err)
+	}
+	if _, err := e.Subscribe(ctx, "ws1", "naira", "n-any:NGN:16000", Options{}); !errors.Is(err, ErrCurrency) {
+		t.Errorf("a naira budget on a dollar account: %v", err)
+	}
+	_, err := e.Subscribe(ctx, "ws1", "naira", "n-any:NGN:16000", Options{Currency: "NGN"})
+	must(t, err)
+	must(t, e.AddCard(ctx, "ws1", "naira"))
+	if err := e.Upgrade(ctx, "ws1", "naira", "n-any:USD:20"); !errors.Is(err, ErrCurrency) {
+		t.Errorf("a dollar raise on a naira account: %v", err)
+	}
+	if err := e.Downgrade(ctx, "ws1", "naira", "n-any:USD:5"); !errors.Is(err, ErrCurrency) {
+		t.Errorf("a dollar lowering on a naira account: %v", err)
+	}
+	must(t, e.Upgrade(ctx, "ws1", "naira", "n-any:NGN:20000"))
+	if err := e.AddonOn(ctx, "ws1", "naira", "na-any:USD:5"); !errors.Is(err, ErrCurrency) {
+		t.Errorf("a dollar add-on on a naira account: %v", err)
+	}
+	must(t, e.AddonOn(ctx, "ws1", "naira", "na-any:NGN:7000"))
+	s, err := e.Get(ctx, "ws1", "naira")
+	must(t, err)
+	if a := s.Accounts["assistant"]; a == nil || a.Currency != "NGN" || a.BandAmount != budget.Dollars(7000) {
+		t.Errorf("the naira add-on: %+v", a)
 	}
 }
 

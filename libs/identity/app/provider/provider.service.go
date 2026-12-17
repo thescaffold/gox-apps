@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/awesome-goose/goose/types"
+
+	identityproviderpkg "github.com/thescaffold/gox-apps/libs/identity/pkg/provider"
 )
 
 type ProviderService struct {
@@ -26,6 +28,7 @@ var builtInProviderSeeds = []builtInProviderSeed{
 	{"gitlab", "GitLab", gitlabAuthorizeURL(), "read_user email", "GITLAB_CLIENT_ID"},
 	{"bitbucket", "Bitbucket", "https://bitbucket.org/site/oauth2/authorize", "account email", "BITBUCKET_CLIENT_ID"},
 	{"google", "Google", "https://accounts.google.com/o/oauth2/v2/auth", "openid email profile", "GOOGLE_CLIENT_ID"},
+	{"microsoft", "Microsoft", identityproviderpkg.MicrosoftAuthorizeURL(identityproviderpkg.MicrosoftTenant()), "openid email profile", "MICROSOFT_CLIENT_ID"},
 }
 
 func gitlabAuthorizeURL() string {

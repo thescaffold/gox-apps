@@ -50,6 +50,13 @@ Go/Goose microservice for authentication, authorisation, and user/workspace mana
 |----------|---------|-------------|
 | `JWT_SECRET` | `changeme` | JWT signing secret |
 | `HMAC_KEY` | `changeme-hmac` | HMAC signing key |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | Google sign-in (offered once the client id is set) |
+| `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | — | Microsoft sign-in, personal and work or school accounts (offered once the client id is set) |
+| `MICROSOFT_TENANT` | `common` | `organizations`, `consumers` or a tenant id narrows who can sign in |
+
+### Microsoft sign-in and verified addresses
+
+Identity finds or creates the account by email address, and a work account's `email` claim is whatever its tenant's admin entered. So `pkg/provider/microsoft.go` reads the profile from the ID token (`provider.ProfileOf`, a `TokenProfiler`) and accepts the address only where Microsoft vouches for it: a personal account (the consumers tenant), or a work or school account whose token carries `xms_edov` (the domain owner verified it). In the app registration, add the optional ID-token claims `email` and `xms_edov`; without them every work account is refused with "Microsoft hasn't verified this account's email address".
 
 ## Module
 

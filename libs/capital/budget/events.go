@@ -46,6 +46,11 @@ const (
 	EvChargePaid     = "budget.charge.paid"
 	EvChargeDeclined = "budget.charge.declined"
 	EvChargeVoid     = "budget.charge.void"
+	// EvCancelled: the host deleted the workspace (Engine.Cancel); Data "from", the state it was
+	// in. EvReinstated: the host restored it (Engine.Reinstate); Data "state", "cancelledAt".
+	// Neither is a deletion: hosts that purge on EvDeleted leave these alone.
+	EvCancelled  = "budget.cancelled"
+	EvReinstated = "budget.reinstated"
 )
 
 // Charge reasons on EvChargeDue.

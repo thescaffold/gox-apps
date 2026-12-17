@@ -29,7 +29,10 @@ var (
 	ErrExists         = errors.New("budget: already subscribed")
 	ErrNoSubscription = errors.New("budget: no subscription")
 	ErrDeleted        = errors.New("budget: subscription deleted")
-	ErrCardRequired   = errors.New("budget: a card is required")
+	// ErrCancelled: the host deleted the workspace and may restore it (StateCancelled). It is an
+	// ErrDeleted, so hosts and the collector that skip or void on ErrDeleted do the same here.
+	ErrCancelled    = fmt.Errorf("%w: cancelled with its workspace", ErrDeleted)
+	ErrCardRequired = errors.New("budget: a card is required")
 	// ErrBandTooSmall: the band is less than a month of what the workspace holds (Floor).
 	ErrBandTooSmall = errors.New("budget: band too small for what is held")
 	// ErrSeatsTooFew: a seat limit below the members the workspace has or the seats it holds.
@@ -358,6 +361,11 @@ func (s *state) ledger(a *budget.Account, op, sku, entity string, qty, cost int6
 
 // do runs fn on ws's product in a transaction and saves what it changed.
 func (e *Engine) do(ctx context.Context, ws, product string, fn func(s *state) error) error {
+	return e.doIn(ctx, ws, product, false, fn)
+}
+
+// doIn is do; with cancelled, fn also runs on a cancelled subscription (Cancel, Reinstate).
+func (e *Engine) doIn(ctx context.Context, ws, product string, cancelled bool, fn func(s *state) error) error {
 	err := e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		s, err := e.load(tx, ws, product, e.now().UTC())
 		if err != nil {
@@ -365,6 +373,9 @@ func (e *Engine) do(ctx context.Context, ws, product string, fn func(s *state) e
 		}
 		if s.sub.State == budget.StateDeleted {
 			return ErrDeleted
+		}
+		if s.sub.State == budget.StateCancelled && !cancelled {
+			return ErrCancelled
 		}
 		if err := fn(s); err != nil {
 			return err
@@ -1044,7 +1055,7 @@ func (e *Engine) Get(ctx context.Context, ws, product string) (*Summary, error) 
 // minutes); each workspace is its own transaction.
 func (e *Engine) Tick(ctx context.Context) error {
 	var keys []struct{ WorkspaceID, Product string }
-	if err := e.db.WithContext(ctx).Model(&subRow{}).Where("state <> ?", string(budget.StateDeleted)).Select("workspace_id, product").Scan(&keys).Error; err != nil {
+	if err := e.db.WithContext(ctx).Model(&subRow{}).Where("state NOT IN ?", []string{string(budget.StateDeleted), string(budget.StateCancelled)}).Select("workspace_id, product").Scan(&keys).Error; err != nil {
 		return err
 	}
 	var errs []error
@@ -1153,3 +1164,66 @@ func (e *Engine) Relay(ctx context.Context, limit int, fn func(budget.Event) err
 }
 
 var _ budget.Meter = (*Engine)(nil)
+
+// Cancel stops ws's subscription to product because the host deleted the workspace, and may
+// still restore it (Origine's A6, D-392). Nothing more is charged, ticked or used; the collector
+// voids its open charges (the engine answers ErrCancelled, an ErrDeleted) instead of declining
+// them, so no failed-payment notices go to a deleted workspace. A cancelled subscription stays
+// cancelled; a deleted one answers ErrDeleted.
+func (e *Engine) Cancel(ctx context.Context, ws, product string) error {
+	return e.doIn(ctx, ws, product, true, func(s *state) error {
+		if s.sub.State == budget.StateCancelled {
+			return nil
+		}
+		evs, err := s.sub.Cancel(s.now)
+		if err != nil {
+			return err
+		}
+		s.emit(evs...)
+		return nil
+	})
+}
+
+// voidedRow is a charge the collector voided (budget/collect's table, read here to raise it
+// again; collect imports the engine, not the other way round).
+type voidedRow struct {
+	Key      string `gorm:"column:key"`
+	Budget   string `gorm:"column:budget"`
+	Reason   string `gorm:"column:reason"`
+	BandKey  string `gorm:"column:band_key"`
+	Amount   int64  `gorm:"column:amount"`
+	Currency string `gorm:"column:currency"`
+}
+
+// Reinstate takes a cancelled subscription back to the state it was cancelled in, when the
+// host restores the workspace, and raises again the charges voided while it was cancelled
+// (with new keys): what the workspace owed is owed again. One that isn't cancelled is left
+// alone.
+func (e *Engine) Reinstate(ctx context.Context, ws, product string) error {
+	return e.doIn(ctx, ws, product, true, func(s *state) error {
+		if s.sub.State != budget.StateCancelled {
+			return nil
+		}
+		since := s.sub.CancelledAt
+		evs, err := s.sub.Reinstate(s.now)
+		if err != nil {
+			return err
+		}
+		s.emit(evs...)
+		var voided []voidedRow
+		if err := s.tx.Table("CapitalBudgetCharges").Select("key, budget, reason, band_key, amount, currency").
+			Where(`"workspace_id" = ? AND "product" = ? AND "state" = ? AND "code" = ? AND "updated_at" >= ?`, ws, product, "void", "deleted", since).
+			Order("id").Scan(&voided).Error; err != nil {
+			return err
+		}
+		for _, v := range voided {
+			if v.Amount <= 0 {
+				continue
+			}
+			s.events = append(s.events, budget.Event{Type: budget.EvChargeDue, Workspace: ws, Product: product, Budget: v.Budget, At: s.now,
+				Data: map[string]any{"amount": v.Amount, "currency": v.Currency, "reason": v.Reason, "band": v.BandKey,
+					"key": v.Key + "#reinstated@" + s.now.Format(time.RFC3339)}})
+		}
+		return nil
+	})
+}

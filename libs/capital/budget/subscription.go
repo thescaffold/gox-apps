@@ -15,6 +15,10 @@ const (
 	StateGrace   State = "grace"
 	StateHalted  State = "halted" // the account is ending: nothing runs, data is kept
 	StateDeleted State = "deleted"
+	// StateCancelled: the host deleted the workspace and may still restore it (Origine keeps a
+	// deleted organization 7 days). Nothing is charged, ticked or used: the collector voids its
+	// charges. Reinstate takes it back to the state it was cancelled in.
+	StateCancelled State = "cancelled"
 )
 
 // Causes of StateHalted.
@@ -61,6 +65,9 @@ type Subscription struct {
 	HaltedAt  time.Time `json:"haltedAt,omitempty"`
 	DeleteAt  time.Time `json:"deleteAt,omitempty"`
 	Cause     string    `json:"cause,omitempty"`
+	// CancelledAt and CancelledFrom: when the host cancelled it, and the state Reinstate restores.
+	CancelledAt   time.Time `json:"cancelledAt,omitempty"`
+	CancelledFrom State     `json:"cancelledFrom,omitempty"`
 
 	// Sent keeps the reminders and notices already sent, so each goes once.
 	Sent map[string]bool `json:"sent,omitempty"`
@@ -204,4 +211,25 @@ func (s *Subscription) haltAccount(cause string, at time.Time, deleteDays int, n
 	s.State, s.Cause, s.HaltedAt, s.DeleteAt = StateHalted, cause, at, at.Add(time.Duration(deleteDays)*day)
 	s.once("halted")
 	return s.event(EvSubscriptionHalted, now, map[string]any{"cause": cause, "deleteAt": s.DeleteAt})
+}
+
+// Cancel stops the subscription because its host deleted the workspace (StateCancelled). A
+// deleted or already cancelled one can't be cancelled.
+func (s *Subscription) Cancel(now time.Time) ([]Event, error) {
+	if s.State == StateDeleted || s.State == StateCancelled {
+		return nil, ErrState
+	}
+	s.CancelledFrom, s.State, s.CancelledAt = s.State, StateCancelled, now.UTC()
+	return []Event{s.event(EvCancelled, now, map[string]any{"from": string(s.CancelledFrom)})}, nil
+}
+
+// Reinstate takes a cancelled subscription back to the state it was cancelled in. Its dates
+// stand: a trial or grace that ended meanwhile ends at the next Tick.
+func (s *Subscription) Reinstate(now time.Time) ([]Event, error) {
+	if s.State != StateCancelled || s.CancelledFrom == "" {
+		return nil, ErrState
+	}
+	cancelled := s.CancelledAt
+	s.State, s.CancelledFrom, s.CancelledAt = s.CancelledFrom, "", time.Time{}
+	return []Event{s.event(EvReinstated, now, map[string]any{"state": string(s.State), "cancelledAt": cancelled})}, nil
 }

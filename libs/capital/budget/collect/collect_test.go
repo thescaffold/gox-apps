@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -364,6 +365,66 @@ func TestVoidOnceDeleted(t *testing.T) {
 	}
 	if r.events(t, budget.EvChargeVoid) != 1 {
 		t.Fatal("no charge.void event")
+	}
+}
+
+// Origine's A6 (D-392): a workspace its host deleted is cancelled. Its renewal is voided, not
+// declined (no grace, no failed-payment notices), and a restore raises it again.
+func TestCancelVoidsAndReinstateRaisesAgain(t *testing.T) {
+	r := setup(t)
+	r.subscribe(t, "ws1")
+	r.run(t) // conversion paid
+	r.clk.set(dec1.AddDate(0, 1, 0).Add(time.Hour))
+	if err := r.eng.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.Cancel(ctx, "ws1", "origine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.Cancel(ctx, "ws1", "origine"); err != nil {
+		t.Fatalf("cancelled twice: %v", err)
+	}
+	if _, err := r.eng.Get(ctx, "ws1", "origine"); !errors.Is(err, engine.ErrCancelled) || !errors.Is(err, engine.ErrDeleted) {
+		t.Fatalf("cancelled answers %v", err)
+	}
+	if err := r.eng.Record(ctx, "ws1", "origine", "minute", 10, "k1"); !errors.Is(err, engine.ErrDeleted) {
+		t.Fatalf("usage on a cancelled workspace: %v", err)
+	}
+	calls := r.pay.n()
+	if res := r.run(t); res.Void != 1 || res.Declined != 0 {
+		t.Fatalf("after cancelling = %+v", res)
+	}
+	if r.pay.n() != calls || r.events(t, budget.EvChargeDeclined) != 0 || r.events(t, budget.EvCancelled) != 1 {
+		t.Fatal("a cancelled workspace was charged, declined or not announced")
+	}
+	r.clk.add(10 * day) // past a grace's length: nothing halts a cancelled workspace
+	if err := r.eng.Tick(ctx); err != nil {
+		t.Fatalf("tick with a cancelled workspace: %v", err)
+	}
+	// restored: active again, and the voided renewal is owed again under a new key
+	if err := r.eng.Reinstate(ctx, "ws1", "origine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.Reinstate(ctx, "ws1", "origine"); err != nil {
+		t.Fatalf("reinstated twice: %v", err)
+	}
+	if st := r.state(t, "ws1"); st != budget.StateActive {
+		t.Fatalf("reinstated as %s", st)
+	}
+	var due []Charge
+	for _, c := range r.charges(t, "ws1") {
+		if c.State == StateDue {
+			due = append(due, c)
+		}
+	}
+	if len(due) != 1 || due[0].Reason != budget.ChargeRenewal || due[0].Amount != budget.Dollars(25) || !strings.Contains(due[0].Key, "#reinstated@") {
+		t.Fatalf("raised again = %+v", due)
+	}
+	if res := r.run(t); res.Paid != 1 || r.pay.n() != calls+1 {
+		t.Fatalf("after reinstating = %+v", res)
+	}
+	if r.events(t, budget.EvReinstated) != 1 {
+		t.Fatal("no reinstated event")
 	}
 }
 

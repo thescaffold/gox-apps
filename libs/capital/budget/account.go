@@ -403,6 +403,16 @@ func (a *Account) addLine(sku string, cost int64) {
 	a.Lines[sku] += cost
 }
 
+// amounts adds what an alert names to data (Origine D-380): amount, what can be spent this month
+// (a trial's cap in a trial); bandAmount, the budget paid for; trial; and the currency.
+func (a *Account) amounts(data map[string]any) map[string]any {
+	data["amount"], data["bandAmount"], data["currency"] = a.Amount, a.BandAmount, a.Currency
+	if a.Trial {
+		data["trial"] = true
+	}
+	return data
+}
+
 func (a *Account) event(typ string, now time.Time, data map[string]any) Event {
 	return Event{Type: typ, Workspace: a.Workspace, Product: a.Product, Budget: a.Budget, At: now.UTC(), Data: data}
 }
@@ -424,12 +434,12 @@ func (a *Account) evaluate(now time.Time) []Event {
 					a.Crossed = map[int]bool{}
 				}
 				a.Crossed[th] = true
-				out = append(out, a.event(EvThreshold, now, map[string]any{"thresholdBP": th, "spent": spent, "amount": a.Amount}))
+				out = append(out, a.event(EvThreshold, now, a.amounts(map[string]any{"thresholdBP": th, "spent": spent})))
 			}
 		}
 		if f := a.Forecast(now); !a.Forecasted && spent < a.Amount && f > a.Amount {
 			a.Forecasted = true
-			out = append(out, a.event(EvForecast, now, map[string]any{"forecast": f, "amount": a.Amount}))
+			out = append(out, a.event(EvForecast, now, a.amounts(map[string]any{"forecast": f})))
 		}
 	}
 	for g, limit := range a.GroupCaps {
@@ -468,7 +478,7 @@ func (a *Account) evaluate(now time.Time) []Event {
 
 func (a *Account) halt(reason string, now time.Time) Event {
 	a.Halted, a.HaltReason = true, reason
-	return a.event(EvHalted, now, map[string]any{"reason": reason, "spent": a.Spent(), "amount": a.Amount})
+	return a.event(EvHalted, now, a.amounts(map[string]any{"reason": reason, "spent": a.Spent()}))
 }
 
 // Forecast is the month's spending at its pace so far: reservations in full, usage scaled

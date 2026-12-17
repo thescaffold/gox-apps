@@ -47,10 +47,14 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 		return
 	}
 
-	groupName := os.Getenv("GROUP_NAME")
+	groupName := GroupName()
 	tmpl, err := s.templateEntity.First(
 		`"key" = ? AND "group" = ?`, log.Key, groupName,
 	)
+	if (err != nil || tmpl == nil) && groupName != "" {
+		// Templates stored while GROUP_NAME was unset sit under the empty group.
+		tmpl, err = s.templateEntity.First(`"key" = ? AND "group" = ?`, log.Key, "")
+	}
 	if err != nil || tmpl == nil {
 		return
 	}

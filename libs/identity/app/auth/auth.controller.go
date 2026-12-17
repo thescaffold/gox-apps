@@ -937,7 +937,9 @@ func maskUser(u *identityuser.User) map[string]any {
 }
 
 // publicBaseURL is the address people reach this host at, for links in email: PUBLIC_BASE_URL, else
-// the origin of GUARD_BASE_URL (the sign-in screens' address), else the product's own.
+// the origin of GUARD_BASE_URL (the sign-in screens' address), else BASE_URL, else this machine on
+// PORT. It never names another product's domain: a host that sets none of them gets links that only
+// work locally, and production hosts must set PUBLIC_BASE_URL.
 func publicBaseURL() string {
 	if v := strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"); v != "" {
 		return v
@@ -947,5 +949,11 @@ func publicBaseURL() string {
 			return u.Scheme + "://" + u.Host
 		}
 	}
-	return "https://envelope.mx"
+	if v := strings.TrimRight(os.Getenv("BASE_URL"), "/"); v != "" {
+		return v
+	}
+	if port := os.Getenv("PORT"); port != "" {
+		return "http://localhost:" + port
+	}
+	return "http://localhost"
 }

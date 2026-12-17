@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/awesome-goose/goose/types"
 	"github.com/thescaffold/gox-packages/libs/core/i18n"
@@ -48,7 +50,8 @@ func (c *AppController) GetForm(dto *GetFormDto) types.Output {
 func (c *AppController) SaveForm(dto *SaveFormDto) types.Output {
 	pref := dto.Ctx.Preference
 
-	err := c.appService.SaveForm(dto.Id, dto.Body)
+	err := c.appService.SaveFormFrom(context.Background(), dto.Id, dto.Body,
+		Submitter{IP: dto.Ctx.IP, UserID: dto.Ctx.UserID})
 	if err != nil {
 		title := c.lang.Translate("apps.forms.app.title", nil, pref)
 		var missing *FieldNotFoundError
@@ -61,6 +64,11 @@ func (c *AppController) SaveForm(dto *SaveFormDto) types.Output {
 					pref,
 				),
 			)
+		}
+		var hook *HookError
+		if errors.As(err, &hook) {
+			slog.Error("forms: submission hook failed", "form", dto.Id, "err", hook.Err)
+			return response.InternalServerError(title, c.lang.Translate("apps.forms.app.error.not-processed", nil, pref))
 		}
 		if errors.Is(err, ErrFormNotFound) {
 			return response.BadRequest(

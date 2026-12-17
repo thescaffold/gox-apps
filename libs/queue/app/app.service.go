@@ -2,6 +2,11 @@ package app
 
 import (
 	"context"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	goqueues "github.com/awesome-goose/goose/modules/queues"
@@ -62,11 +67,42 @@ func (s *AppService) Log(jobId, status string, output any) (*goqueues.QueueJob, 
 // Typical use: each app's `app.module.go` injects `*queue.AppService` and
 // calls RegisterJob from its OnRegister/Boot hook, fed by the app's
 // `Jobs []*goqueues.JobHandler` slice declared in `app/index.go`.
+//
+// A process that consumes no jobs (QUEUE_WORKERS=off, or ConsumeNoJobs) starts
+// no workers: the handler is skipped and pushing still works, so the jobs are
+// run by the processes that do consume them.
 func (s *AppService) RegisterJob(handler *goqueues.JobHandler) {
 	if handler == nil || s.queueSvc == nil {
 		return
 	}
+	if !ConsumesJobs() {
+		noWorkersOnce.Do(func() { slog.Info("queue: this process consumes no jobs; workers not started") })
+		return
+	}
 	s.queueSvc.Process(handler)
+}
+
+var (
+	consumeNoJobs atomic.Bool
+	noWorkersOnce sync.Once
+)
+
+// ConsumeNoJobs makes this process start no queue workers from then on: every
+// later RegisterJob is skipped (modules register theirs in OnRegister, so call
+// it before the kernel registers them, or set QUEUE_WORKERS=off).
+func ConsumeNoJobs() { consumeNoJobs.Store(true) }
+
+// ConsumesJobs reports whether RegisterJob starts workers in this process:
+// false after ConsumeNoJobs or with QUEUE_WORKERS set to off, false or 0.
+func ConsumesJobs() bool {
+	if consumeNoJobs.Load() {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("QUEUE_WORKERS"))) {
+	case "off", "false", "0":
+		return false
+	}
+	return true
 }
 
 // RegisterJobs is the bulk variant of RegisterJob — registers every handler

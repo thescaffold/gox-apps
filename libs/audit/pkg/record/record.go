@@ -73,8 +73,15 @@ func Record(tx *gorm.DB, e Entry) error {
 
 var appendOnly atomic.Bool
 
-// AppendOnly reports whether EnableAppendOnly ran in this process.
+// AppendOnly reports whether EnableAppendOnly or DeclareAppendOnly ran in this
+// process.
 func AppendOnly() bool { return appendOnly.Load() }
+
+// DeclareAppendOnly turns the API's update and delete routes off (they answer
+// 403) without installing this package's trigger, for a host that keeps
+// AuditLogs append-only with a trigger of its own (its own retention bypass,
+// for instance). Purge needs that host trigger to let its deletes through.
+func DeclareAppendOnly() { appendOnly.Store(true) }
 
 // EnableAppendOnly installs (idempotently) the trigger that refuses UPDATE and
 // DELETE on AuditLogs, except deletes by Purge, and turns the API's update and

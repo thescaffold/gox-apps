@@ -37,6 +37,11 @@ func GoogleAuthority() string {
 	return ""
 }
 
+// GoogleAuthorizeURL is the sign-in page: at GoogleAuthority when one is set, else Google's.
+func GoogleAuthorizeURL() string {
+	return (&Google{authority: GoogleAuthority()}).endpoint("https://accounts.google.com/o/oauth2/v2/auth", "/o/oauth2/v2/auth")
+}
+
 func (p *Google) endpoint(google, path string) string {
 	if p.authority != "" {
 		return p.authority + path

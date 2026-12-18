@@ -40,8 +40,11 @@ func (s *AppService) OnRegister() { notificationAppSvc = s }
 // treats the job as drained even when the Log is missing (matches TS
 // idempotency).
 func (s *AppService) OnMessageJob(job *goqueues.QueueJob) (any, error) {
-	if job == nil || s.logEntity == nil {
+	if job == nil {
 		return nil, nil
+	}
+	if s.logEntity == nil {
+		return nil, ErrNotWired
 	}
 	var data map[string]any
 	if len(job.Data) > 0 {

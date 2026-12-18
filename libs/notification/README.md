@@ -129,6 +129,14 @@ NOTIFICATION_SMS_DEFAULT_PROVIDER=termii,africastalking
 NOTIFICATION_EMAIL_DEFAULT_PROVIDER=zoho,mailgun
 ```
 
-A provider that fails `NOTIFICATION_BREAKER_FAILS` times in a row (default 3) is skipped for `NOTIFICATION_BREAKER_COOLDOWN_SECS` (default 60), then given one trial. If every circuit is open the first provider is still tried, so a message is never dropped silently. A single name behaves as before. Hosts can add providers with `provider.RegisterEmailProvider` / `RegisterSMSProvider`.
+A provider that fails `NOTIFICATION_BREAKER_FAILS` times in a row (default 3) is skipped for `NOTIFICATION_BREAKER_COOLDOWN_SECS` (default 60), then given one trial. If every circuit is open the first provider is still tried, so a message is never dropped silently. A single name behaves as before. Hosts can add providers with `provider.RegisterEmailProvider` / `RegisterSMSProvider`. `provider.RegisterEmailSender(name, func(ctx, msg) error)` adds an email provider that says why a message did not go (an API's refusal, a suspended account); the reason reaches the log. A provider name that is neither built in nor registered fails with `ErrUnknownProvider` (it used to go out through Mailgun), so a list such as `envelope,smtp` moves on to SMTP when the host has not installed `envelope`.
+
+### Extra email headers
+
+`EmailMessage.Headers` carries extra headers such as `List-Unsubscribe` and `List-Unsubscribe-Post`. A notification asks for them with an `emailHeaders` object in its data. SMTP and Mailgun send them; a registered sender gets them on the message. `provider.SafeHeaders` drops invalid names, line breaks, and the headers the sender writes itself (From, To, Cc, Bcc, Subject, Date, Message-ID, Content-Type and so on), so none can add a recipient or replace one.
+
+### Delivery jobs when the app is not wired
+
+The `queue/apps/notification` job fails with `ErrNotWired` in a process where the notification app (or its storage) is not registered, so the queue retries it instead of counting it delivered. An `apps.notification.message.new` event that arrives there is logged as an error.
 
 `NOTIFICATION_DEFAULT_PROVIDER=capture` (or a channel override) stores messages in memory instead of sending them, so tests can read OTPs and links. It is refused when `NODE_ENV` or `APP_ENV` is `production`. `GET /capture?to=&limit=` returns them, newest first, only when `NOTIFICATION_CAPTURE_TOKEN` is set, the request carries it as `X-Capture-Token`, and the process is not production (otherwise 404).

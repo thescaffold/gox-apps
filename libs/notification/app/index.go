@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 
 	goqueues "github.com/awesome-goose/goose/modules/queues"
 	notificationlog "github.com/thescaffold/gox-apps/libs/notification/app/log"
@@ -49,6 +51,7 @@ func payloadOf(v any) map[string]any {
 // queue infra isn't wired the Log row is still persisted for later retry.
 func handleMessageNew(_ string, raw any) {
 	if notificationAppSvc == nil {
+		slog.Error("notification: a message arrived but the notification app is not registered; it was not stored")
 		return
 	}
 	p := payloadOf(raw)
@@ -118,10 +121,15 @@ var (
 // `queue/apps/notification/message` consumer hydrates the persisted Log row
 // from job.data.reference and dispatches it through the ProviderService.
 // Host code: queueApp.RegisterJob(notification.Jobs[0]).
+// ErrNotWired fails a delivery job in a process where the notification app
+// (or its storage) is not registered, so the queue retries it elsewhere
+// instead of counting it delivered.
+var ErrNotWired = errors.New("notification: the notification app is not registered in this process")
+
 var Jobs = []*goqueues.JobHandler{
 	goqueues.NewSimpleHandler("queue/apps/notification", "message", func(job *goqueues.QueueJob) (any, error) {
 		if notificationAppSvc == nil {
-			return nil, nil
+			return nil, ErrNotWired
 		}
 		return notificationAppSvc.OnMessageJob(job)
 	}),

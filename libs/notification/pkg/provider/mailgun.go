@@ -22,16 +22,20 @@ func (p *MailgunProvider) Email(msg EmailMessage) bool {
 	}
 
 	creds := base64.StdEncoding.EncodeToString([]byte("api:" + token))
+	form := map[string]any{
+		"from":    from,
+		"to":      msg.To,
+		"subject": msg.Subject,
+		"text":    msg.Text,
+		"html":    msg.HTML,
+	}
+	for _, kv := range SafeHeaders(msg.Headers) {
+		form["h:"+kv[0]] = kv[1]
+	}
 	ok, _, _, _, _ := p.client.External(
 		"POST",
 		fmt.Sprintf("%s/v3/%s/messages", baseurl, domain),
-		map[string]any{
-			"from":    from,
-			"to":      msg.To,
-			"subject": msg.Subject,
-			"text":    msg.Text,
-			"html":    msg.HTML,
-		},
+		form,
 		nil,
 		map[string]string{
 			"authorization": "basic " + creds,

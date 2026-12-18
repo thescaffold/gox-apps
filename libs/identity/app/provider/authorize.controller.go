@@ -161,6 +161,9 @@ func (c *AuthorizeController) Authorize(dto *AuthorizeProviderDto) types.Output 
 	if errors.Is(err, identityproviderpkg.ErrUnverifiedEmail) {
 		return response.BadRequest(title, "Microsoft hasn't verified this account's email address, so it can't be used to sign in")
 	}
+	if errors.Is(err, identityproviderpkg.ErrGoogleUnverifiedEmail) {
+		return response.BadRequest(title, "Google hasn't verified this account's email address, so it can't be used to sign in")
+	}
 	if err != nil || profile == nil || profile.Email == "" {
 		return response.BadRequest(title, "profile fetch failed")
 	}

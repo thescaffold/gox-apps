@@ -30,6 +30,21 @@ import "github.com/thescaffold/gox-apps/libs/forms/app"
 app.AppModule{}
 ```
 
+## Submission hooks
+
+A host acts on each submission (`POST /one/:id`) by registering a hook:
+
+```go
+import "github.com/thescaffold/gox-apps/libs/forms/pkg/submission"
+
+remove := submission.OnSubmit(func(ctx context.Context, s submission.Submission) error {
+	// s.FormID, s.WorkspaceID, s.Values (field key → stored value), s.LogIDs, s.IP, s.UserID, s.At
+	return nil
+})
+```
+
+Hooks run in the order registered, after the submission's rows are stored. If one fails, the others still run and the submitter gets a 500, but the submission stays stored: a hook that must not lose work should hand it to a queue and return.
+
 ## Development
 
 ```bash

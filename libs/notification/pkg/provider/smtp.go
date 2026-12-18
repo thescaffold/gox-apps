@@ -508,6 +508,9 @@ func buildMessage(from, to mail.Address, msg EmailMessage, now time.Time) ([]byt
 	h("Subject", mime.QEncoding.Encode("utf-8", headerSafe(msg.Subject)))
 	h("Date", now.Format(time.RFC1123Z))
 	h("Message-ID", "<"+hex.EncodeToString(id)+"@"+domain+">")
+	for _, kv := range SafeHeaders(msg.Headers) {
+		h(kv[0], mime.QEncoding.Encode("utf-8", kv[1]))
+	}
 	h("MIME-Version", "1.0")
 	part := func(w *bytes.Buffer, s string) error {
 		qp := quotedprintable.NewWriter(w)

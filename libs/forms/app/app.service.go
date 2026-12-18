@@ -1,14 +1,17 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	formpkg "github.com/thescaffold/gox-apps/libs/forms/app/form"
 	formfieldpkg "github.com/thescaffold/gox-apps/libs/forms/app/formfield"
 	formlogpkg "github.com/thescaffold/gox-apps/libs/forms/app/formlog"
+	"github.com/thescaffold/gox-apps/libs/forms/pkg/submission"
 )
 
 // ErrFormNotFound is returned by GetForm / SaveForm when no row matches the
@@ -87,6 +90,19 @@ func (s *AppService) GetForm(id string) (*FormView, error) {
 // a partial body never produces a partial save, matching TS which builds the
 // logs array first then issues a single bulk save.
 func (s *AppService) SaveForm(id string, body map[string]any) error {
+	return s.SaveFormFrom(context.Background(), id, body, Submitter{})
+}
+
+// Submitter is who sent a submission, as far as the request tells.
+type Submitter struct {
+	IP     string
+	UserID string
+}
+
+// SaveFormFrom is SaveForm for a known submitter: once the rows are stored it
+// runs the hosts' submission hooks (submission.OnSubmit) and returns their
+// joined error.
+func (s *AppService) SaveFormFrom(ctx context.Context, id string, body map[string]any, by Submitter) error {
 	form, _ := s.formEntity.First(`id = ?`, id)
 	if form == nil {
 		return ErrFormNotFound
@@ -123,8 +139,28 @@ func (s *AppService) SaveForm(id string, body map[string]any) error {
 			return err
 		}
 	}
+
+	sub := submission.Submission{
+		FormID: id, WorkspaceID: form.WorkspaceId,
+		Values: make(map[string]string, len(rows)), LogIDs: make([]string, 0, len(rows)),
+		IP: by.IP, UserID: by.UserID, At: time.Now().UTC(),
+	}
+	for _, r := range rows {
+		sub.Values[r.Key] = r.Value
+		sub.LogIDs = append(sub.LogIDs, r.Id)
+	}
+	if err := submission.Notify(ctx, sub); err != nil {
+		return &HookError{Err: err}
+	}
 	return nil
 }
+
+// HookError is SaveFormFrom's error when the submission was stored but a
+// host's submission hook failed.
+type HookError struct{ Err error }
+
+func (e *HookError) Error() string { return "form submission hook: " + e.Err.Error() }
+func (e *HookError) Unwrap() error { return e.Err }
 
 // toForm mirrors the TS toForm() helper. meta and field.meta are jsonb blobs;
 // each is unmarshalled into a map so the field-pick logic (`meta?.foo`)

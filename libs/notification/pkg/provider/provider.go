@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -47,10 +48,14 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 		return
 	}
 
-	groupName := os.Getenv("GROUP_NAME")
+	groupName := GroupName()
 	tmpl, err := s.templateEntity.First(
 		`"key" = ? AND "group" = ?`, log.Key, groupName,
 	)
+	if (err != nil || tmpl == nil) && groupName != "" {
+		// Templates stored while GROUP_NAME was unset sit under the empty group.
+		tmpl, err = s.templateEntity.First(`"key" = ? AND "group" = ?`, log.Key, "")
+	}
 	if err != nil || tmpl == nil {
 		return
 	}
@@ -160,7 +165,7 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 			}
 			rendered := render(data)
 			if channel == "email" {
-				used, sendErr = s.emailProviderErr(provider, EmailMessage{To: to, Subject: log.Subject, HTML: rendered})
+				used, sendErr = s.emailProviderErr(provider, EmailMessage{To: to, Subject: log.Subject, HTML: rendered, Headers: headersFrom(data)})
 			} else {
 				used, sendErr = s.smsProviderErr(provider, SMSMessage{To: to, Subject: log.Subject, Text: rendered})
 			}
@@ -241,6 +246,9 @@ func (s *ProviderService) emailProviderErr(providerList string, msg EmailMessage
 }
 
 func (s *ProviderService) emailOne(name string, msg EmailMessage) error {
+	if f, found := customEmailSenderFor(name); found {
+		return f(context.Background(), msg)
+	}
 	ok := false
 	if f, found := customEmailFor(name); found {
 		ok = f(msg)
@@ -254,8 +262,12 @@ func (s *ProviderService) emailOne(name string, msg EmailMessage) error {
 			ok = s.zoho.Email(msg)
 		case "cloudflare":
 			ok = s.cloudflare.Email(msg)
-		default:
+		case "mailgun":
 			ok = s.mailgun.Email(msg)
+		default:
+			// A name nothing registered (a provider whose host forgot to
+			// install it) fails here rather than going out through Mailgun.
+			return fmt.Errorf("%w: %q", ErrUnknownProvider, name)
 		}
 	}
 	if !ok {

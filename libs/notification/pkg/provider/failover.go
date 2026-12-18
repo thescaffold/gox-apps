@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -15,10 +16,31 @@ import (
 // the message wins. A single name behaves exactly as before.
 
 var (
-	customMu    sync.RWMutex
-	customEmail = map[string]func(EmailMessage) bool{}
-	customSMS   = map[string]func(SMSMessage) bool{}
+	customMu       sync.RWMutex
+	customEmail    = map[string]func(EmailMessage) bool{}
+	customEmailErr = map[string]EmailSender{}
+	customSMS      = map[string]func(SMSMessage) bool{}
 )
+
+// EmailSender sends one email and says why it did not go. A provider whose
+// failure reason matters (an API's refusal, a suspended account) registers one
+// with RegisterEmailSender, so the reason reaches the log.
+type EmailSender func(ctx context.Context, msg EmailMessage) error
+
+// RegisterEmailSender adds (or replaces) a named email provider that reports
+// errors. It takes precedence over a RegisterEmailProvider of the same name.
+func RegisterEmailSender(name string, send EmailSender) {
+	customMu.Lock()
+	customEmailErr[name] = send
+	customMu.Unlock()
+}
+
+func customEmailSenderFor(name string) (EmailSender, bool) {
+	customMu.RLock()
+	defer customMu.RUnlock()
+	f, ok := customEmailErr[name]
+	return f, ok
+}
 
 // RegisterEmailProvider adds (or replaces) a named email provider.
 func RegisterEmailProvider(name string, send func(EmailMessage) bool) {

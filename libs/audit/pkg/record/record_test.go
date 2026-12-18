@@ -114,3 +114,13 @@ func TestAppendOnly(t *testing.T) {
 		t.Fatalf("after purge: %d rows, want the 2 recent ones", c)
 	}
 }
+
+func TestDeclareAppendOnly(t *testing.T) {
+	was := appendOnly.Load()
+	t.Cleanup(func() { appendOnly.Store(was) })
+	appendOnly.Store(false)
+	DeclareAppendOnly()
+	if !AppendOnly() {
+		t.Fatal("DeclareAppendOnly did not turn the API's update and delete routes off")
+	}
+}

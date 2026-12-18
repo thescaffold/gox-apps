@@ -41,6 +41,11 @@ func (c *ProviderController) OnRegister() {
 	c.Hydrate(c.entity, crud.Config[Provider, CreateProviderDto, UpdateProviderDto]{
 		Name:       "provider",
 		Searchable: []string{"name", "desc"},
+		// The rows are the platform's OAuth apps (Google, Microsoft, ...),
+		// seeded from the environment by ProviderService.Boot and shared by
+		// every workspace; the routes are platform-admin only (SecureAdmin).
+		// Global keeps deploy.EnforceTenantScope from refusing to boot.
+		Global: true,
 		Unique: func(d *CreateProviderDto) []utils.KeyValue {
 			out := []utils.KeyValue{}
 			if d.Name != nil {

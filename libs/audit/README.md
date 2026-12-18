@@ -14,6 +14,10 @@ Go/Goose microservice for audit logging and activity aggregation.
 | GET | `/activities` | Paginated list of described audit log entries |
 | GET/POST/PATCH/DELETE | `/log` | CRUD for raw audit log records |
 
+### Append-only
+
+`record.EnableAppendOnly(db)` installs a Postgres trigger that refuses UPDATE and DELETE on `AuditLogs` (except `record.Purge`) and makes the API's update and delete routes answer 403. A host that installs its own trigger calls `record.DeclareAppendOnly()` instead: the routes answer 403 and its trigger is left alone.
+
 ## Entities
 
 - **Log** — userId, clientId, workspaceId, group, service, entityId, entityName, action, desc, meta, status

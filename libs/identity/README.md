@@ -164,3 +164,7 @@ With `IDENTITY_POW_REQUIRED=true`, `POST /initiate` (sign-up) and `POST /otp` (a
 ## Open routes (`app.OpenRoutes`)
 
 A host whose gateway refuses unauthenticated requests by default lets through the routes in `app.OpenRoutes` (prefix, methods, and the reason each must be open), as mounted under `/apps/identity`: sign-in, sign-up, passwordless and reset codes, the second sign-in step, refresh and sign-out, the device-cookie session, the apps' OAuth handshake, provider sign-in, SSO (OIDC callback, SAML metadata, ACS and SLO, DNS recovery), an invitation's details, `GET /legal` and the data export link. Every route that needs a session still checks it itself. notification has its own (`/apps/notification/capture`).
+
+## Refresh-token rotation (`IDENTITY_REFRESH_ROTATION`)
+
+By default `POST /refresh` issues an access token and the refresh token stays the credential for its 30 days. With `IDENTITY_REFRESH_ROTATION=true` each refresh token works once: the answer carries a new `refreshToken` of the same sign-in (same absolute end), and a spent token presented again revokes every token of that sign-in, the newest included (someone else may hold a copy). A refresh token unused for `IDENTITY_REFRESH_IDLE_DAYS` (default 14) is refused. Every refusal is the same 401. A native client that turns this on must store the new token each time.

@@ -96,6 +96,8 @@ var Migrations = []sql.Migration{
 	&migrations.UserPurgeAt{},
 	// The record of data exports (pkg/export).
 	&migrations.CreateIdentityExports{},
+	// Refresh-token families, spend and idle (IDENTITY_REFRESH_ROTATION).
+	&migrations.RefreshTokenRotation{},
 }
 
 type AppModule struct{}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/awesome-goose/goose/modules/sql"
+	"github.com/google/uuid"
 	identityroletype "github.com/thescaffold/gox-apps/libs/identity/app/roletype"
 	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
@@ -102,11 +103,7 @@ func (s *AuthService) IssueTokensByHandle(handle, clientId, workspaceId string) 
 	if err != nil {
 		return "", "", err
 	}
-	expiresAt := time.Now().Add(refreshExpiry)
-	_ = s.tokenEntity.Insert(&token.Token{
-		UserId: u.Id, ClientId: clientId, Type: tokenTypeRefresh,
-		Token: tokenstore.HashRefresh(refresh), ExpiresAt: &expiresAt,
-	})
+	s.recordRefresh(u.Id, clientId, refresh, uuid.NewString(), time.Now().Add(refreshExpiry))
 	return access, refresh, nil
 }
 
@@ -195,15 +192,7 @@ func (s *AuthService) IssueTokens(u *user.User, clientId, workspaceId string, si
 		return "", "", err
 	}
 
-	expiresAt := time.Now().Add(refreshExpiry)
-	_ = s.tokenEntity.Insert(&token.Token{
-		UserId:    u.Id,
-		ClientId:  clientId,
-		Type:      tokenTypeRefresh,
-		Token:     tokenstore.HashRefresh(refreshToken),
-		ExpiresAt: &expiresAt,
-	})
-
+	s.recordRefresh(u.Id, clientId, refreshToken, uuid.NewString(), time.Now().Add(refreshExpiry))
 	return accessToken, refreshToken, nil
 }
 

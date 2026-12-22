@@ -168,3 +168,5 @@ A host whose gateway refuses unauthenticated requests by default lets through th
 ## Refresh-token rotation (`IDENTITY_REFRESH_ROTATION`)
 
 By default `POST /refresh` issues an access token and the refresh token stays the credential for its 30 days. With `IDENTITY_REFRESH_ROTATION=true` each refresh token works once: the answer carries a new `refreshToken` of the same sign-in (same absolute end), and a spent token presented again revokes every token of that sign-in, the newest included (someone else may hold a copy). A refresh token unused for `IDENTITY_REFRESH_IDLE_DAYS` (default 14) is refused. Every refusal is the same 401. A native client that turns this on must store the new token each time.
+
+A host checks a token's claims with `mfa.Recent(claims, within, now, amr...)`: true when the session passed its second step (or a reauth) within `within`, with one of the `amr` values given (any when none).

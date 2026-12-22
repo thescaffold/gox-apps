@@ -62,6 +62,10 @@ var ROUTES = router.ForRoutes(
 	router.Patch("/my/workspaces/:id", []any{AuthController{}, "UpdateMyWorkspace"}, requireUser()...),
 	router.Post("/account/close", []any{AuthController{}, "CloseAccount"}, requireUser()...),
 	router.Delete("/account", []any{AuthController{}, "CloseAccount"}, requireUser()...),
+	// A data export behind a fresh second factor and a single-use 24 h link (export.go).
+	router.Post("/account/export", []any{AuthController{}, "RequestExport"}, requireUser()...),
+	router.Get("/account/exports", []any{AuthController{}, "Exports"}, requireUser()...),
+	router.Get("/account/export/download", []any{AuthController{}, "DownloadExport"}, requestInfo()...),
 	// The legal documents in force (open), and a person's own acceptances (legal.go).
 	router.Get("/legal", []any{AuthController{}, "LegalDocuments"}),
 	router.Get("/legal/status", []any{AuthController{}, "LegalStatus"}, requireUser()...),

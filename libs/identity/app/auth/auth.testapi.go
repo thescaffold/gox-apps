@@ -20,6 +20,7 @@ import (
 	"github.com/thescaffold/gox-packages/libs/core/services"
 	"github.com/thescaffold/gox-packages/libs/core/services/otp"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/abuse"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
 	"gorm.io/gorm"
@@ -98,6 +99,9 @@ func (c *AuthController) MfaForTest() *mfa.Service { return c.mfa }
 // SsoStoreForTest exposes the connection store so a test can set its DNS
 // resolver and clock.
 func (c *AuthController) SsoStoreForTest() *sso.Store { return c.ssoStore }
+
+// SetAbuseForTest turns rate limits and lockouts on (a store) or off (nil).
+func (c *AuthController) SetAbuseForTest(s *abuse.Store) { c.abuse = s }
 
 // SetTrackerForTest gives the controller a tracker (the test controller has
 // none, so it publishes nothing).

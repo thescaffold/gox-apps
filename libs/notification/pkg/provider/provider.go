@@ -129,7 +129,13 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 			logType = *log.Type
 		}
 		var typeChannels []string
-		if v, ok := notification[logType]; ok {
+		if logType == TypeSecurity {
+			// A security message (a sign-in or verification code) goes out on the
+			// channels asked for: a person cannot switch off the codes that protect
+			// their account, and a phone's code only exists by SMS, which no default
+			// preference allows.
+			typeChannels = channels
+		} else if v, ok := notification[logType]; ok {
 			typeChannels = channelList(v)
 		} else {
 			typeChannels = defaultMessageTypeChannels()
@@ -210,6 +216,10 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 	}
 	_, _ = s.logEntity.Update(updated, `"id" = ?`, log.Id)
 }
+
+// TypeSecurity marks messages that protect an account (sign-in, verification
+// and reset codes). They ignore a person's channel preferences.
+const TypeSecurity = "security"
 
 // resolveProvider picks the provider for a channel: a channel-specific override
 // (NOTIFICATION_EMAIL_DEFAULT_PROVIDER / NOTIFICATION_SMS_DEFAULT_PROVIDER) wins

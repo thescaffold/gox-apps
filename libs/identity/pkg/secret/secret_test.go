@@ -70,3 +70,37 @@ func TestShortPasswordsKeepTheirOldHashes(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictRule(t *testing.T) {
+	t.Setenv(StrictEnv, "")
+	if code, _ := Refusal("1234567890"); code != "" {
+		t.Fatalf("off by default: a breached password is refused (%q)", code)
+	}
+	if lo, hi := Lengths(); lo != Min || hi != Max {
+		t.Fatalf("default lengths %d..%d", lo, hi)
+	}
+
+	t.Setenv(StrictEnv, "true")
+	if lo, hi := Lengths(); lo != StrictMin || hi != StrictMax {
+		t.Fatalf("strict lengths %d..%d", lo, hi)
+	}
+	for _, c := range []struct {
+		s    string
+		code string
+	}{
+		{"ninechars", CodeLength},
+		{strings.Repeat("x", 73), CodeLength},
+		{strings.Repeat("x", 72), ""},
+		{strings.Repeat("é", 10), ""}, // characters, not bytes
+		{"1234567890", CodeBreached},
+		{"QWERTYUIOP", CodeBreached}, // case is no way round the list
+		{"plum horse sideways 42", ""},
+	} {
+		if code, msg := Refusal(c.s); code != c.code || (code == "") != (msg == "") || Problem(c.s) != msg {
+			t.Errorf("Refusal(%q) = %q %q, want code %q", c.s, code, msg, c.code)
+		}
+	}
+	if Problem("x") != "use 10 to 72 characters" {
+		t.Errorf("strict message = %q", Problem("x"))
+	}
+}

@@ -330,11 +330,13 @@ type Person struct {
 	Role string `json:"role"`
 }
 
-// IsMember reports whether userID holds a seat in the workspace.
+// IsMember reports whether userID holds a seat in the workspace. A deleted
+// account holds no seat, whatever membership rows it left behind.
 func (s *Service) IsMember(ctx context.Context, ws, userID string) (bool, error) {
 	var n int64
-	err := s.DB.WithContext(ctx).Table(`"IdentityUserClientWorkspaces"`).
-		Where("workspace_id = ? AND user_id = ? AND deleted_at IS NULL", ws, userID).Count(&n).Error
+	err := s.DB.WithContext(ctx).Raw(`SELECT count(*) FROM "IdentityUserClientWorkspaces" m
+		JOIN "IdentityUsers" u ON u.id = m.user_id
+		WHERE m.workspace_id = ? AND m.user_id = ? AND m.deleted_at IS NULL AND u.deleted_at IS NULL`, ws, userID).Scan(&n).Error
 	return n > 0, err
 }
 

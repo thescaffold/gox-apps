@@ -23,6 +23,9 @@ type OtpRequestDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
 	Ref      string            `json:"ref"      binding:"required"` // email or phone
 	ClientId string            `json:"clientId" binding:"required"`
+	// A solved POST /pow/challenge, asked for when IDENTITY_POW_REQUIRED is on.
+	PowChallenge string `json:"powChallenge"`
+	PowSolution  string `json:"powSolution"`
 }
 
 // OtpVerifyDto carries POST /otp/verify.
@@ -37,6 +40,8 @@ type OtpVerifyDto struct {
 	Currency  string            `json:"currency"`
 	Timezone  string            `json:"timezone"`
 	Language  string            `json:"language"`
+	// Legal is what SecretDto's is, for an account this code creates.
+	Legal map[string]string `json:"legal"`
 }
 
 // OtpRequest sends a one-time code. The answer is the same whether or not the
@@ -52,6 +57,12 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 	}
 	if sso.Enforced(context.Background(), ref) {
 		return c.ssoEnforcedResponse(dto.Ctx.Preference)
+	}
+	if out := c.limitAddress(context.Background(), "otp-send", dto.Ctx, limitSend, title); out != nil {
+		return out
+	}
+	if out := c.requirePow(dto.PowChallenge, dto.PowSolution, title); out != nil {
+		return out
 	}
 	code, err := c.signin.Issue(context.Background(), ref, dto.ClientId)
 	switch {
@@ -100,6 +111,14 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	if sso.Enforced(context.Background(), ref) {
 		return c.ssoEnforcedResponse(pref)
 	}
+	if out := c.limitAddress(context.Background(), "otp-answer", dto.Ctx, limitAnswer, title); out != nil {
+		return out
+	}
+	if existing, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref); existing == nil {
+		if out := legalAtSignUp(dto.Legal, title); out != nil {
+			return out
+		}
+	}
 	if err := c.signin.Check(context.Background(), ref, dto.ClientId, dto.Code); err != nil {
 		if errors.Is(err, identityotp.ErrLocked) {
 			return response.Error(title, err.Error(), 429)
@@ -124,6 +143,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 			return response.InternalServerError(title, err.Error())
 		}
 		ws = c.bootstrapWorkspace(u, dto.ClientId)
+		c.recordSignUpLegal(u.Id, dto.Legal)
 		c.upsertAttributes(u.Id, "user", map[string]string{typ: ref})
 		c.upsertAttributes(u.Id, "preference", map[string]string{
 			"country": dto.Country, "currency": dto.Currency, "timezone": dto.Timezone, "language": dto.Language,
@@ -131,7 +151,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		c.seedDefaultRoles()
 		identityuser.Created(c.tracker, u, dto.ClientId, wsID(ws), "passwordless")
 	} else {
-		if closed, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "closed_at"); closed != nil {
+		if c.closedForGood(u.Id) {
 			return response.Unauthorized(title, "the code is invalid or has expired")
 		}
 		if suspended, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "suspended_at"); suspended != nil {
@@ -140,6 +160,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		if out, stop := c.secondStep(u, dto.ClientId, dto.UserAgent, pref); stop {
 			return out
 		}
+		c.reopen(u.Id) // signing in during a deletion grace period keeps the account
 	}
 
 	workspaces := c.workspacesForUser(u.Id, dto.ClientId)

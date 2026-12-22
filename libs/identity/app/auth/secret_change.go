@@ -27,8 +27,8 @@ func (c *AuthController) ChangeSecret(dto *ChangeSecretDto) types.Output {
 	if u.Secret == nil || *u.Secret == "" || !secret.Compare(dto.Current, *u.Secret) {
 		return response.ErrorCode(title, "the current password is not right", 400, "secret_mismatch")
 	}
-	if p := secret.Problem(dto.Secret); p != "" {
-		return response.ErrorCode(title, p, 400, "secret_length")
+	if code, p := secret.Refusal(dto.Secret); p != "" {
+		return response.ErrorCode(title, p, 400, code)
 	}
 	if dto.Secret == dto.Current {
 		return response.ErrorCode(title, "choose a password you have not used here", 400, "secret_same")

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"github.com/awesome-goose/goose/types"
+	identitypkg "github.com/thescaffold/gox-apps/libs/identity/pkg"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
@@ -23,8 +24,9 @@ type RefreshDto struct {
 // delete it), must not predate a "sign out everywhere", and the account must
 // not be closed or suspended. Claims are rebuilt from the database, so a role
 // or permission removed since sign-in is not carried over, and a workspace the
-// person has left is refused. Only an access token is issued and nothing is
-// written: the refresh token stays the credential and is not rotated.
+// person has left is refused. By default only an access token is issued and
+// nothing is written: the refresh token stays the credential. With
+// IDENTITY_REFRESH_ROTATION=true it is rotated (AuthService.RotateRefresh).
 //
 // Every refusal is the same 401, so the response says nothing about why.
 func (c *AuthController) Refresh(dto *RefreshDto) types.Output {
@@ -58,13 +60,25 @@ func (c *AuthController) Refresh(dto *RefreshDto) types.Output {
 		}
 	}
 
+	// With IDENTITY_REFRESH_ROTATION the token is spent and a new one answered;
+	// a spent one coming back ends its whole sign-in.
+	next := ""
+	if identitypkg.Rotation() {
+		if next, err = c.auth.RotateRefresh(dto.Token, identitypkg.RefreshIdle()); err != nil {
+			return refuse()
+		}
+	}
 	sid, _ := claims["sid"].(string) // the device session it belongs to, kept (V0-15)
 	access, err := c.auth.IssueAccessToken(u, clientID, workspaceID, sid)
 	if err != nil {
 		return response.InternalServerError(title, "could not sign you in")
 	}
-	return response.Success(map[string]any{
+	answer := map[string]any{
 		"accessToken": access,
 		"user":        maskUser(u),
-	}, title, c.lang.Translate("apps.identity.app.post.login.success", nil, pref), nil)
+	}
+	if next != "" {
+		answer["refreshToken"] = next
+	}
+	return response.Success(answer, title, c.lang.Translate("apps.identity.app.post.login.success", nil, pref), nil)
 }

@@ -36,6 +36,8 @@ var AuthMiddleware = pkg.AuthMiddleware
 var DefaultPermissions = map[string][]string{
 	"guest": {
 		"guest:create:apps:identity:initiate:*:*",
+		"guest:create:apps:identity:pow:challenge:*",
+		"guest:read:apps:identity:legal:*:*",
 		"guest:create:apps:identity:verify:*:*",
 		"guest:create:apps:identity:secret:*:*",
 		"guest:create:apps:identity:login:*:*",

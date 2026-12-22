@@ -168,7 +168,7 @@ func (c *AuthController) MfaVerify(dto *MfaVerifyDto) types.Output {
 		return mfaError(title, err)
 	}
 	u, _ := c.userEntity.First(`"id" = ?`, done.UserID)
-	if u == nil || !c.usable(u.Id) {
+	if u == nil || !c.usableReopening(u.Id) {
 		return mfaError(title, mfa.ErrChallengeExpired)
 	}
 	workspaces := c.workspacesForUser(u.Id, done.ClientID)

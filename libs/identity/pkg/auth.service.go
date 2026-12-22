@@ -2,10 +2,13 @@ package pkg
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"github.com/awesome-goose/goose/modules/sql"
+	"github.com/google/uuid"
 	identityroletype "github.com/thescaffold/gox-apps/libs/identity/app/roletype"
 	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
@@ -100,11 +103,7 @@ func (s *AuthService) IssueTokensByHandle(handle, clientId, workspaceId string) 
 	if err != nil {
 		return "", "", err
 	}
-	expiresAt := time.Now().Add(refreshExpiry)
-	_ = s.tokenEntity.Insert(&token.Token{
-		UserId: u.Id, ClientId: clientId, Type: tokenTypeRefresh,
-		Token: tokenstore.HashRefresh(refresh), ExpiresAt: &expiresAt,
-	})
+	s.recordRefresh(u.Id, clientId, refresh, uuid.NewString(), time.Now().Add(refreshExpiry))
 	return access, refresh, nil
 }
 
@@ -127,6 +126,15 @@ func (s *AuthService) jwtSecret() string {
 		return v
 	}
 	return "changeme"
+}
+
+// DerivedKey is a key for one purpose (label), derived from the token signing
+// secret so every instance of the host agrees on it without another setting
+// (the proof-of-work challenges).
+func (s *AuthService) DerivedKey(label string) []byte {
+	h := hmac.New(sha256.New, []byte(s.jwtSecret()))
+	h.Write([]byte("identity:" + label))
+	return h.Sum(nil)
 }
 
 func (s *AuthService) hmacKey() string {
@@ -184,15 +192,7 @@ func (s *AuthService) IssueTokens(u *user.User, clientId, workspaceId string, si
 		return "", "", err
 	}
 
-	expiresAt := time.Now().Add(refreshExpiry)
-	_ = s.tokenEntity.Insert(&token.Token{
-		UserId:    u.Id,
-		ClientId:  clientId,
-		Type:      tokenTypeRefresh,
-		Token:     tokenstore.HashRefresh(refreshToken),
-		ExpiresAt: &expiresAt,
-	})
-
+	s.recordRefresh(u.Id, clientId, refreshToken, uuid.NewString(), time.Now().Add(refreshExpiry))
 	return accessToken, refreshToken, nil
 }
 

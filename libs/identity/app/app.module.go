@@ -98,6 +98,8 @@ var Migrations = []sql.Migration{
 	&migrations.CreateIdentityExports{},
 	// Refresh-token families, spend and idle (IDENTITY_REFRESH_ROTATION).
 	&migrations.RefreshTokenRotation{},
+	// The devices each person signed in from (IDENTITY_NEW_DEVICE_NOTICE).
+	&migrations.CreateIdentityKnownDevices{},
 }
 
 type AppModule struct{}

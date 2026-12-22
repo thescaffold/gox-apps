@@ -111,6 +111,8 @@ A person lists their own device sessions on every device with `GET /account/sess
 
 A session records how and when it last passed its second sign-in step, and every token minted for it (sign-in, refresh, switch, device re-mint) carries them: `amr` (`["otp"]` for an authenticator app, `["webauthn"]` for a security key, `["recovery"]` for a recovery code) and `auth_time` (Unix seconds). A sign-in without a second step clears them. A host that wants a recent factor of a kind (Octopus's back office wants a security key every 8 hours, and within 5 minutes before a destructive action) reads the claims and, when they fall short, sends the person through `POST /mfa/challenge` (and `POST /mfa/verify/key` for a key's options), then `POST /mfa/reauth` with the proof (`code`, `recoveryCode` or `assertion`): the session's method and time are renewed and the reply carries a fresh `accessToken` (same `sid`). Reauth needs a token with a session (400 otherwise); a challenge works once.
 
+A host checks a token's claims with `mfa.Recent(claims, within, now, amr...)`: true when the session passed its second step (or a reauth) within `within`, with one of the `amr` values given (any when none).
+
 ## SAML: signed requests and single logout (`pkg/sso`)
 
 Each workspace's SAML service provider has its own signing key (RSA-2048, a self-signed certificate, sealed with `IDENTITY_TOKEN_KEY`), made the first time an admin opens the connection. `GET /sso/connection` shows its certificate and fingerprint (`spCert`, `spFingerprint`) and the SLO URL (`spSloUrl`); the SP metadata publishes it (signing only: no encryption key, so encrypted assertions stay refused, D-15). `PUT /sso/connection {signRequests}` signs the AuthnRequests (a new connection follows the IdP's `WantAuthnRequestsSigned`). `POST /sso/connection/sp-key {action}` rotates it in two steps: `rotate` stages a next key, published beside the current one; `activate` makes it sign; `cancel` drops it.
@@ -169,4 +171,6 @@ A host whose gateway refuses unauthenticated requests by default lets through th
 
 By default `POST /refresh` issues an access token and the refresh token stays the credential for its 30 days. With `IDENTITY_REFRESH_ROTATION=true` each refresh token works once: the answer carries a new `refreshToken` of the same sign-in (same absolute end), and a spent token presented again revokes every token of that sign-in, the newest included (someone else may hold a copy). A refresh token unused for `IDENTITY_REFRESH_IDLE_DAYS` (default 14) is refused. Every refusal is the same 401. A native client that turns this on must store the new token each time.
 
-A host checks a token's claims with `mfa.Recent(claims, within, now, amr...)`: true when the session passed its second step (or a reauth) within `within`, with one of the `amr` values given (any when none).
+## New-sign-in notice (`IDENTITY_NEW_DEVICE_NOTICE`)
+
+With `IDENTITY_NEW_DEVICE_NOTICE=true`, identity remembers the devices each person signs in from (`IdentityKnownDevices`), and the first sign-in from one they never used, when they have used another, sends a notice (template `new-sign-in`, data `device` such as "Chrome on macOS", `when`, `ip`, `link`) by email, or by SMS for an account with only a phone.

@@ -158,7 +158,7 @@ var personRows = []string{
 	"IdentityApiKeys", "IdentityAttributes", "IdentityDeviceSessions", "IdentityDevices",
 	"IdentityInvites", "IdentityMfaChallenges", "IdentityMfaFactors", "IdentityMfaRecoveryCodes",
 	"IdentityPermissions", "IdentityProviders", "IdentityPushTokens", "IdentityTeamMembers",
-	"IdentityTokens", "IdentityUserClientWorkspaces", "IdentityUserKeys", "IdentityExports",
+	"IdentityTokens", "IdentityUserClientWorkspaces", "IdentityUserKeys", "IdentityExports", "IdentityKnownDevices",
 }
 
 // keptRows name a person but are kept: they hold no personal data beyond the

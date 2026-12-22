@@ -921,6 +921,11 @@ func (c *AuthController) logDeviceLogin(deviceId, sessionId string, ntx ntxctx.N
 		if row, _ := c.deviceSessionEntity.First(`"id" = ?`, sessionId); row != nil {
 			row.LastSeenAt = nil // a sign-in is always a use
 			c.touchSession(row, ntx.IP)
+			client := ""
+			if row.ClientId != nil {
+				client = *row.ClientId
+			}
+			c.noteDevice(row.UserId, deviceId, client, ntx.IP)
 		}
 	}
 }

@@ -14,14 +14,14 @@ var ROUTES = router.ForRoutes(
 	router.Post("/oauth/web/access-token", []any{AuthController{}, "OAuthAccessToken"}),
 	router.Post("/oauth/server/access-token", []any{AuthController{}, "OAuthAccessToken"}),
 	router.Post("/oauth/device/access-token", []any{AuthController{}, "OAuthAccessToken"}),
-	router.Post("/initiate", []any{AuthController{}, "Initiate"}),
+	router.Post("/initiate", []any{AuthController{}, "Initiate"}, requestInfo()...),
 	router.Post("/verify", []any{AuthController{}, "Verify"}),
 	router.Post("/secret", []any{AuthController{}, "Secret"}, requestInfo()...),
 	router.Post("/login", []any{AuthController{}, "Login"}, requestInfo()...),
 	// A native app's way to stay signed in: refresh token in, new access token out.
 	router.Post("/refresh", []any{AuthController{}, "Refresh"}),
 	// Passwordless sign-in: ask for a code, verify it, get tokens (creates the account on first use).
-	router.Post("/otp", []any{AuthController{}, "OtpRequest"}),
+	router.Post("/otp", []any{AuthController{}, "OtpRequest"}, requestInfo()...),
 	router.Post("/otp/verify", []any{AuthController{}, "OtpVerify"}, requestInfo()...),
 	// Enterprise single sign-on (OpenID Connect). start/callback/exchange are
 	// the browser flow and carry no session; connection is the admin's.
@@ -65,7 +65,7 @@ var ROUTES = router.ForRoutes(
 	router.Post("/account/email", []any{AuthController{}, "EmailChangeStart"}, requireUser()...),
 	router.Post("/account/email/verify", []any{AuthController{}, "EmailChangeVerify"}, requireUser()...),
 	router.Post("/switch", []any{AuthController{}, "SwitchWorkspace"}, requireUser()...),
-	router.Post("/reset-secret/initiate", []any{AuthController{}, "ResetSecretInitiate"}),
+	router.Post("/reset-secret/initiate", []any{AuthController{}, "ResetSecretInitiate"}, requestInfo()...),
 	router.Post("/reset-secret/verify", []any{AuthController{}, "ResetSecretVerify"}),
 	router.Post("/reset-secret/update", []any{AuthController{}, "ResetSecretUpdate"}),
 	// PLAN M1-40: the browser shell's device surface.

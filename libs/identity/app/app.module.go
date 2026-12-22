@@ -86,6 +86,8 @@ var Migrations = []sql.Migration{
 	&migrations.DeviceSessionAuthMethod{},
 	// V4-03: the SAML service provider's signing key, and signed AuthnRequests per connection.
 	&migrations.SsoSamlSigning{},
+	// Rate limits and lockouts (pkg/abuse, IDENTITY_ABUSE_CONTROL).
+	&migrations.CreateIdentityAbuseControl{},
 }
 
 type AppModule struct{}

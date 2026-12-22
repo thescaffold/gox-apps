@@ -53,6 +53,9 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 	if sso.Enforced(context.Background(), ref) {
 		return c.ssoEnforcedResponse(dto.Ctx.Preference)
 	}
+	if out := c.limitAddress(context.Background(), "otp-send", dto.Ctx, limitSend, title); out != nil {
+		return out
+	}
 	code, err := c.signin.Issue(context.Background(), ref, dto.ClientId)
 	switch {
 	case errors.Is(err, identityotp.ErrThrottled), errors.Is(err, identityotp.ErrTooMany):
@@ -99,6 +102,9 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	}
 	if sso.Enforced(context.Background(), ref) {
 		return c.ssoEnforcedResponse(pref)
+	}
+	if out := c.limitAddress(context.Background(), "otp-answer", dto.Ctx, limitAnswer, title); out != nil {
+		return out
 	}
 	if err := c.signin.Check(context.Background(), ref, dto.ClientId, dto.Code); err != nil {
 		if errors.Is(err, identityotp.ErrLocked) {

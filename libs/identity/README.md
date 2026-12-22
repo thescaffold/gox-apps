@@ -122,3 +122,12 @@ Single logout uses the HTTP-Redirect binding, signed both ways, at `GET /sso/sam
 - `SetAuthorizer(func(ctx, ws, userID, action) (bool, error))` answers identity's org-level checks: `org.members.manage` (seats, invitations, teams), `org.security.manage` (SSO connection, 2FA policy), `org.settings.manage` (workspace name and handle), `org.tokens.manage` (other people's keys), `org.roles.manage` (custom roles) and `org.audit.read` (activity). Without one, each is "an owner or admin", as before. The seat rules (nobody above their own seat, only an owner grants owner, one owner stays) apply whatever it answers.
 - `OnSeatRemoved(func(ctx, tx, ws, userID, actorID) error)` runs inside the transaction that removes a seat, so a host can end what the seat gave (project memberships); an error keeps the seat.
 - `SetSeatObserver(func(ctx, tx, SeatChange) error)` sees every seat change identity makes: `SetSeat` and `RemoveSeat` (`Via: "members"`, the owner or admin as actor) and a join through an accepted invitation (`Via: "invitation"`, whoever sent it as actor). `SeatChange` carries the workspace, actor, person, the seats `From` and `To` ("" for none) and, on a removal, the teams left. It runs inside the change's transaction, after `OnSeatRemoved`, so a host's audit row exists if and only if the change does; an error undoes the change. `SeatObserverHook()` (or `ObserveSeat`) lets a host record seat changes it makes itself (SCIM) the same way.
+
+## Rate limits and lockouts (`IDENTITY_ABUSE_CONTROL`, `pkg/abuse`)
+
+With `IDENTITY_ABUSE_CONTROL=true`, identity keeps counters and lockouts in Postgres (`IdentityRateCounters`, `IdentityLockouts`), so every instance sees the same counts:
+
+- **Per address** (the client's, `ntxctx.RequestInfo`; set `TRUSTED_PROXIES` behind a proxy): `POST /login` 30 per 10 minutes, `POST /initiate` (sign-up) 10 an hour, `POST /otp` 20 an hour, `POST /otp/verify` 60 per 10 minutes, `POST /reset-secret/initiate` 20 an hour. `IDENTITY_IP_LIMIT_FACTOR` multiplies them (tests, or a host whose callers share an address).
+- **Per sign-in name** (as typed, so an unknown name locks like a real one): from the fifth wrong password, `POST /login` locks the name for a minute, then twice as long after each further failure, up to an hour. A right password clears the count, a quiet day forgives it, and a password reset lifts the lock.
+
+A refusal is **429** with `Retry-After` and the wait in words; the code is `rate_limited` or `locked`. Without the setting nothing is counted and nothing changes.

@@ -75,6 +75,7 @@ import (
 	"github.com/thescaffold/gox-packages/libs/core/services"
 	"github.com/thescaffold/gox-packages/libs/core/services/otp"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/abuse"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/account"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
@@ -168,6 +169,10 @@ type AuthController struct {
 
 	// Two-factor sign-in (mfa.go). Built at Boot; nil when no database.
 	mfa *mfa.Service
+
+	// Rate limits and lockouts (abuse.go). Built at Boot when
+	// IDENTITY_ABUSE_CONTROL is on; nil (no limits) otherwise.
+	abuse *abuse.Store
 }
 
 func (c *AuthController) Boot(_ types.Kernel) error {
@@ -184,6 +189,9 @@ func (c *AuthController) Boot(_ types.Kernel) error {
 		revocation.SetStore(&revocation.Store{DB: c.db.DB})
 	}
 	c.bootMfa()
+	if c.abuse == nil && c.db != nil && abuse.Enabled() {
+		c.abuse = &abuse.Store{DB: c.db.DB}
+	}
 	return nil
 }
 
@@ -195,6 +203,9 @@ func (c *AuthController) Initiate(dto *InitiateDto) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, pref)
 
 	if out, bad := needClient(title, dto.ClientId); bad {
+		return out
+	}
+	if out := c.limitAddress(context.Background(), "sign-up", dto.Ctx, limitSignUp, title); out != nil {
 		return out
 	}
 	if sso.Enforced(context.Background(), dto.Ref) {
@@ -370,11 +381,23 @@ func (c *AuthController) Login(dto *LoginDto) types.Output {
 	if sso.Enforced(context.Background(), dto.Ref) {
 		return c.ssoEnforcedResponse(pref)
 	}
+	ctx := context.Background()
+	if out := c.limitAddress(ctx, "login", dto.Ctx, limitLogin, title); out != nil {
+		return out
+	}
+	lock := signInKey(dto.Ref)
+	if out := c.lockedOut(ctx, lock, title); out != nil {
+		return out
+	}
 	u, err := c.auth.VerifyCredentials(dto.Ref, dto.Secret)
 	if err != nil {
+		if out := c.failed(ctx, lock, title); out != nil {
+			return out
+		}
 		return response.Unauthorized(title,
 			c.lang.Translate("apps.identity.app.post.login.error.invalid-request", nil, pref))
 	}
+	c.succeeded(ctx, lock)
 
 	if closed, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "closed_at"); closed != nil {
 		return response.Unauthorized(title,
@@ -508,6 +531,9 @@ func (c *AuthController) ownerLinkForClient(userID, clientID, ws string) *identi
 func (c *AuthController) ResetSecretInitiate(dto *InitiateDto) types.Output {
 	pref := dto.Ctx.Preference
 	title := c.lang.Translate("apps.identity.app.title", nil, pref)
+	if out := c.limitAddress(context.Background(), "reset", dto.Ctx, limitReset, title); out != nil {
+		return out
+	}
 
 	if u, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, dto.Ref, dto.Ref); u != nil {
 		key := resetInitiatePrefix + dto.Ref + ":" + dto.Type
@@ -579,6 +605,14 @@ func (c *AuthController) ResetSecretUpdate(dto *ResetSecretUpdateDto) types.Outp
 	// a password the person chose through their mailbox is no longer an initial one
 	if c.db != nil {
 		_ = c.db.DB.Exec(`DELETE FROM "IdentityAttributes" WHERE "user_id" = ? AND "key" = ?`, tok.UserID, account.AttrChangeRequired).Error
+	}
+	// a reset is the way out of a sign-in lockout
+	if u, _ := c.userEntity.First(`"id" = ?`, tok.UserID); u != nil {
+		keys := []string{signInKey(u.Email), signInKey(tok.Owner)}
+		if u.Ref != nil {
+			keys = append(keys, signInKey(*u.Ref))
+		}
+		c.succeeded(context.Background(), keys...)
 	}
 
 	return response.Success(map[string]any{"id": tok.UserID, "ref": tok.Owner}, title,

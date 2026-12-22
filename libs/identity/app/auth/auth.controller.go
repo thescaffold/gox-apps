@@ -288,8 +288,8 @@ func (c *AuthController) Secret(dto *SecretDto) types.Output {
 		return response.BadRequest(title,
 			c.lang.Translate("apps.identity.app.post.secret.error.mismatch", nil, pref))
 	}
-	if p := secret.Problem(dto.Secret); p != "" {
-		return response.ErrorCode(title, p, 400, "secret_length")
+	if code, p := secret.Refusal(dto.Secret); p != "" {
+		return response.ErrorCode(title, p, 400, code)
 	}
 	if out := legalAtSignUp(dto.Legal, title); out != nil {
 		return out
@@ -591,8 +591,8 @@ func (c *AuthController) ResetSecretUpdate(dto *ResetSecretUpdateDto) types.Outp
 		return response.BadRequest(title,
 			c.lang.Translate("apps.identity.app.post.reset-secret.update.error.mismatch", nil, pref))
 	}
-	if p := secret.Problem(dto.NewSecret); p != "" {
-		return response.ErrorCode(title, p, 400, "secret_length")
+	if code, p := secret.Refusal(dto.NewSecret); p != "" {
+		return response.ErrorCode(title, p, 400, code)
 	}
 	tok, err := decodeToken(dto.Token)
 	if err != nil {

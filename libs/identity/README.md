@@ -125,6 +125,12 @@ Single logout uses the HTTP-Redirect binding, signed both ways, at `GET /sso/sam
 - `OnSeatRemoved(func(ctx, tx, ws, userID, actorID) error)` runs inside the transaction that removes a seat, so a host can end what the seat gave (project memberships); an error keeps the seat.
 - `SetSeatObserver(func(ctx, tx, SeatChange) error)` sees every seat change identity makes: `SetSeat` and `RemoveSeat` (`Via: "members"`, the owner or admin as actor) and a join through an accepted invitation (`Via: "invitation"`, whoever sent it as actor). `SeatChange` carries the workspace, actor, person, the seats `From` and `To` ("" for none) and, on a removal, the teams left. It runs inside the change's transaction, after `OnSeatRemoved`, so a host's audit row exists if and only if the change does; an error undoes the change. `SeatObserverHook()` (or `ObserveSeat`) lets a host record seat changes it makes itself (SCIM) the same way.
 
+## Password rule (`pkg/secret`, `IDENTITY_PASSWORD_STRICT`)
+
+A password is 7 to 128 characters wherever one is set: sign-up (`POST /secret`), the reset flow (`POST /reset-secret/update`), the signed-in change (`POST /secret/change`) and an initial password's change (`POST /secret/initial`). Outside it they answer **400** `secret_length`.
+
+With `IDENTITY_PASSWORD_STRICT=true` the rule is 10 to 72 characters, and a password on the offline list of breached passwords (`pkg/secret/breached`, about 151,000 entries of 10 to 72 characters from SecLists' `Pwdb_top-1000000`, MIT; matched as typed and in lower case) is refused with **400** `secret_breached`. The list is embedded and read on the first check; `pkg/secret/breached/SOURCE.md` says how to refresh it. Passwords already set keep signing in; the rule applies the next time one is set. `secret.Lengths()` is the range in force, for a host's sign-up screens.
+
 ## Rate limits and lockouts (`IDENTITY_ABUSE_CONTROL`, `pkg/abuse`)
 
 With `IDENTITY_ABUSE_CONTROL=true`, identity keeps counters and lockouts in Postgres (`IdentityRateCounters`, `IdentityLockouts`), so every instance sees the same counts:

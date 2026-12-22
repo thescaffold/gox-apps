@@ -137,3 +137,12 @@ A refusal is **429** with `Retry-After` and the wait in words; the code is `rate
 A self-hosted stand-in for a captcha. `POST /pow/challenge` (open) answers `{challenge, bits, expiresAt, required, algorithm, rule}`: find any string `s` for which SHA-256(`challenge + ":" + s`) starts with `bits` zero bits (`IDENTITY_POW_BITS`, default 16, about 65,000 hashes, well under a second in a browser; at most 28). Challenges are signed with a key derived from `JWT_SECRET` and live 10 minutes.
 
 With `IDENTITY_POW_REQUIRED=true`, `POST /initiate` (sign-up) and `POST /otp` (a passwordless code) need `powChallenge` and `powSolution` in the body: **400** `proof_of_work_required` without them, `proof_of_work` when they don't hold or were used already (`IdentityPowSpent` remembers each one until it expires). `pow.Solve` finds a solution in Go (tests, native clients). Without the setting nothing is asked.
+
+## Legal acceptances (`pkg/legal`, `IDENTITY_LEGAL_REQUIRED`)
+
+`IdentityLegalAcceptances` records who accepted which document and version, when, by whom and where (`sign_up`, `sign_in`, or a host's own context). The catalog is the Terms of Service and Privacy Policy (accepted by a person) and the Acceptable Use Policy and Data Processing Addendum (accepted for a workspace); `legal.SetCatalog` replaces it with a host's own. A document's version is `IDENTITY_LEGAL_<ID>_VERSION` (use dates, which order as strings); `IDENTITY_LEGAL_<ID>_MATERIAL` names the oldest version an acceptance may be of and still count.
+
+- `GET /legal` (open) lists the documents in force.
+- `POST /secret` and a first `POST /otp/verify` take `legal: {terms: "<version>", privacy: "<version>"}` and record it. With `IDENTITY_LEGAL_REQUIRED=true` a sign-up without the current versions is **400** `terms_required` (checked before the code is spent).
+- `GET /legal/status` is `{due: [...]}`: the person's documents they have no acceptance of that still counts (a material new version; an account made through a provider or SSO). `POST /legal/accept {documents: {id: version}}` records them (**409** `terms_changed` for a stale version; a workspace's documents are refused there).
+- A host records a workspace's acceptance with `legal.Record(ctx, db, legal.SubjectWorkspace, workspaceID, doc, version, userID, where, now)` and reads it with `legal.AcceptedAt` or `legal.Due`.

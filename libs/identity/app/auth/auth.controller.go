@@ -291,6 +291,9 @@ func (c *AuthController) Secret(dto *SecretDto) types.Output {
 	if p := secret.Problem(dto.Secret); p != "" {
 		return response.ErrorCode(title, p, 400, "secret_length")
 	}
+	if out := legalAtSignUp(dto.Legal, title); out != nil {
+		return out
+	}
 
 	tok, err := decodeToken(dto.Token)
 	if err != nil {
@@ -328,6 +331,7 @@ func (c *AuthController) Secret(dto *SecretDto) types.Output {
 	}
 
 	ws := c.bootstrapWorkspace(newUser, entry.ClientId)
+	c.recordSignUpLegal(newUser.Id, dto.Legal)
 
 	if dto.ReferralCode != "" {
 		c.redeemReferralCode(newUser.Id, dto.ReferralCode)

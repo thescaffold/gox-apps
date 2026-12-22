@@ -61,6 +61,10 @@ var ROUTES = router.ForRoutes(
 	router.Post("/my/workspaces", []any{AuthController{}, "CreateMyWorkspace"}, requireUser()...),
 	router.Patch("/my/workspaces/:id", []any{AuthController{}, "UpdateMyWorkspace"}, requireUser()...),
 	router.Post("/account/close", []any{AuthController{}, "CloseAccount"}, requireUser()...),
+	// The legal documents in force (open), and a person's own acceptances (legal.go).
+	router.Get("/legal", []any{AuthController{}, "LegalDocuments"}),
+	router.Get("/legal/status", []any{AuthController{}, "LegalStatus"}, requireUser()...),
+	router.Post("/legal/accept", []any{AuthController{}, "AcceptLegal"}, requireUser()...),
 	// A person renames themself, and changes their sign-in email once a code sent to the new
 	// address is entered (account_email.go).
 	router.Patch("/account", []any{AuthController{}, "UpdateAccount"}, requireUser()...),

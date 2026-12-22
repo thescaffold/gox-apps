@@ -40,6 +40,9 @@ type SecretDto struct {
 	Country       string            `json:"country"`
 	Currency      string            `json:"currency"`
 	Cookie        string            `header:"Cookie"`
+	// Legal maps each of the person's legal documents to the version the form
+	// showed (GET /legal); recorded, and required with IDENTITY_LEGAL_REQUIRED.
+	Legal map[string]string `json:"legal"`
 }
 
 // LoginDto carries POST /login. Mirrors TS LoginUserDto (app.dto.ts:344-361)

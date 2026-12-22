@@ -40,6 +40,8 @@ type OtpVerifyDto struct {
 	Currency  string            `json:"currency"`
 	Timezone  string            `json:"timezone"`
 	Language  string            `json:"language"`
+	// Legal is what SecretDto's is, for an account this code creates.
+	Legal map[string]string `json:"legal"`
 }
 
 // OtpRequest sends a one-time code. The answer is the same whether or not the
@@ -112,6 +114,11 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	if out := c.limitAddress(context.Background(), "otp-answer", dto.Ctx, limitAnswer, title); out != nil {
 		return out
 	}
+	if existing, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref); existing == nil {
+		if out := legalAtSignUp(dto.Legal, title); out != nil {
+			return out
+		}
+	}
 	if err := c.signin.Check(context.Background(), ref, dto.ClientId, dto.Code); err != nil {
 		if errors.Is(err, identityotp.ErrLocked) {
 			return response.Error(title, err.Error(), 429)
@@ -136,6 +143,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 			return response.InternalServerError(title, err.Error())
 		}
 		ws = c.bootstrapWorkspace(u, dto.ClientId)
+		c.recordSignUpLegal(u.Id, dto.Legal)
 		c.upsertAttributes(u.Id, "user", map[string]string{typ: ref})
 		c.upsertAttributes(u.Id, "preference", map[string]string{
 			"country": dto.Country, "currency": dto.Currency, "timezone": dto.Timezone, "language": dto.Language,

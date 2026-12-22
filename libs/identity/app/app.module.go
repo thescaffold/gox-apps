@@ -90,6 +90,8 @@ var Migrations = []sql.Migration{
 	&migrations.CreateIdentityAbuseControl{},
 	// Proof-of-work challenges already used (pkg/pow, IDENTITY_POW_REQUIRED).
 	&migrations.CreateIdentityPowSpent{},
+	// Who accepted which legal document and version (pkg/legal).
+	&migrations.CreateIdentityLegalAcceptances{},
 }
 
 type AppModule struct{}

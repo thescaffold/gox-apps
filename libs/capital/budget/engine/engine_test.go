@@ -626,3 +626,33 @@ func TestSeatLimit(t *testing.T) {
 		t.Fatalf("envelope sells no seats: %v", err)
 	}
 }
+
+// D-422: staff override a trial's budget; the trial's band then moves and the raise stays; an
+// override needs a positive amount; clearing it puts the cap back.
+func TestStaffOverride(t *testing.T) {
+	e, _ := fixture(t)
+	_, err := e.Subscribe(ctx, "ws-o", "origine", "o-25", Options{})
+	must(t, err)
+	if err := e.Override(ctx, "ws-o", "origine", "", &budget.Override{Amount: 0}, "staff"); !errors.Is(err, budget.ErrInvalid) {
+		t.Fatalf("a zero override: %v", err)
+	}
+	if err := e.Override(ctx, "ws-none", "origine", "", &budget.Override{Amount: 1}, "staff"); err == nil {
+		t.Fatal("an override without a subscription")
+	}
+	must(t, e.Override(ctx, "ws-o", "origine", "", &budget.Override{Amount: budget.Dollars(40), Reason: "migration"}, "staff-1"))
+	if ev := events(t, e, budget.EvOverride); len(ev) != 1 || ev[0]["by"] != "staff-1" {
+		t.Fatalf("override event: %v", ev)
+	}
+	must(t, e.Upgrade(ctx, "ws-o", "origine", "o-50"))
+	s, err := e.Get(ctx, "ws-o", "origine")
+	must(t, err)
+	if a := s.Accounts[""]; a.Amount != budget.Dollars(40) || a.BandKey != "o-50" {
+		t.Fatalf("after the trial's upgrade: %s %d", a.BandKey, a.Amount)
+	}
+	must(t, e.Override(ctx, "ws-o", "origine", "", nil, "staff-2"))
+	s, err = e.Get(ctx, "ws-o", "origine")
+	must(t, err)
+	if a := s.Accounts[""]; a.Override != nil || a.Amount != budget.Dollars(12.50) {
+		t.Fatalf("cleared: %+v %d", a.Override, a.Amount)
+	}
+}

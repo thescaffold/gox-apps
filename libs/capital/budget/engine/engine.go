@@ -269,8 +269,10 @@ func (s *state) renew(a *budget.Account, next time.Time) (*budget.Account, error
 		return nil, err
 	}
 	if sub.State == budget.StateTrial && a.Budget == budget.BandBudget {
-		// a trial running into a new month keeps what is left of its capped budget
-		n.Trial, n.Amount = true, max(a.Amount-a.Spent(), 0)
+		// a trial running into a new month keeps what is left of its capped budget (a staff
+		// override still in force carries over, D-422)
+		n.Trial, n.GraceHours = true, s.cat.TrialGraceHours
+		n.Reprice(max(a.Base()-a.Spent(), 0))
 		n.GroupCaps = map[string]int64{}
 		for g, c := range a.GroupCaps {
 			n.GroupCaps[g] = max(c-a.GroupUsed[g], 0)
@@ -676,6 +678,24 @@ func (e *Engine) AddCard(ctx context.Context, ws, product string) error {
 		s.accounts[budget.BandBudget], s.dirty[budget.BandBudget] = a, true
 		s.emit(ev...)
 		s.charge(a, a.Amount, budget.ChargeConversion, a.Period, s.now)
+		return nil
+	})
+}
+
+// Override sets a staff override on a budget of ws (budgetName "" is the band's), or clears it
+// (o nil): the budget is never below o.Amount until o.Until, whatever re-prices it, and a
+// budget halted below that runs again (budget.Override; Origine D-422). by is the staff member.
+func (e *Engine) Override(ctx context.Context, ws, product, budgetName string, o *budget.Override, by string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		a := s.accounts[budgetName]
+		if a == nil {
+			return ErrNoSubscription
+		}
+		if o != nil && o.Amount <= 0 {
+			return fmt.Errorf("%w: an override's amount must be positive", budget.ErrInvalid)
+		}
+		s.emit(a.SetOverride(o, by, s.now)...)
+		s.dirty[budgetName] = true
 		return nil
 	})
 }

@@ -33,6 +33,8 @@ type fileCatalog struct {
 	TrialCap       string            `json:"trialCap,omitempty"`
 	TrialCapPrices map[string]string `json:"trialCapPrices,omitempty"`
 	TrialGroupCaps map[string]string `json:"trialGroupCaps,omitempty"`
+	// TrialGraceHours: how long a trial at its budget keeps what runs before it halts.
+	TrialGraceHours int `json:"trialGraceHours,omitempty"`
 	Items          []fileItem        `json:"items"`
 	Bands          []fileBand        `json:"bands"`
 }
@@ -124,7 +126,7 @@ func ParseCatalog(data []byte) (*Catalog, error) {
 	c := &Catalog{Product: f.Product, Currency: f.Currency,
 		TrialCap:       amount("trialCap", f.TrialCap),
 		TrialCapPrices: amounts("trialCapPrices", f.TrialCapPrices, 1),
-		TrialGroupCaps: amounts("trialGroupCaps", f.TrialGroupCaps, 1)}
+		TrialGroupCaps: amounts("trialGroupCaps", f.TrialGroupCaps, 1), TrialGraceHours: f.TrialGraceHours}
 	for _, it := range f.Items {
 		per := int64(1)
 		if it.Kind == Hourly {

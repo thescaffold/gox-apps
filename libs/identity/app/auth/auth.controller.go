@@ -406,7 +406,7 @@ func (c *AuthController) Login(dto *LoginDto) types.Output {
 	}
 	c.succeeded(ctx, lock)
 
-	if closed, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "closed_at"); closed != nil {
+	if c.closedForGood(u.Id) {
 		return response.Unauthorized(title,
 			c.lang.Translate("apps.identity.app.post.login.error.invalid-request", nil, pref))
 	}
@@ -422,6 +422,8 @@ func (c *AuthController) Login(dto *LoginDto) types.Output {
 	if out, stop := c.secondStep(u, dto.ClientId, dto.UserAgent, pref); stop {
 		return out
 	}
+	// signing in during a deletion grace period keeps the account
+	c.reopen(u.Id)
 
 	// Login selects a workspace (U-S9, PLAN M1-02): the user's first
 	// membership by default. A different one is reached via SwitchWorkspace

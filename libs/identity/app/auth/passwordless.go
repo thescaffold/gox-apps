@@ -151,7 +151,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		c.seedDefaultRoles()
 		identityuser.Created(c.tracker, u, dto.ClientId, wsID(ws), "passwordless")
 	} else {
-		if closed, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "closed_at"); closed != nil {
+		if c.closedForGood(u.Id) {
 			return response.Unauthorized(title, "the code is invalid or has expired")
 		}
 		if suspended, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "suspended_at"); suspended != nil {
@@ -160,6 +160,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		if out, stop := c.secondStep(u, dto.ClientId, dto.UserAgent, pref); stop {
 			return out
 		}
+		c.reopen(u.Id) // signing in during a deletion grace period keeps the account
 	}
 
 	workspaces := c.workspacesForUser(u.Id, dto.ClientId)

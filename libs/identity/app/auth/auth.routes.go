@@ -61,6 +61,7 @@ var ROUTES = router.ForRoutes(
 	router.Post("/my/workspaces", []any{AuthController{}, "CreateMyWorkspace"}, requireUser()...),
 	router.Patch("/my/workspaces/:id", []any{AuthController{}, "UpdateMyWorkspace"}, requireUser()...),
 	router.Post("/account/close", []any{AuthController{}, "CloseAccount"}, requireUser()...),
+	router.Delete("/account", []any{AuthController{}, "CloseAccount"}, requireUser()...),
 	// The legal documents in force (open), and a person's own acceptances (legal.go).
 	router.Get("/legal", []any{AuthController{}, "LegalDocuments"}),
 	router.Get("/legal/status", []any{AuthController{}, "LegalStatus"}, requireUser()...),

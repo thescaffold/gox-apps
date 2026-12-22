@@ -92,6 +92,8 @@ var Migrations = []sql.Migration{
 	&migrations.CreateIdentityPowSpent{},
 	// Who accepted which legal document and version (pkg/legal).
 	&migrations.CreateIdentityLegalAcceptances{},
+	// When a closed account may be erased (pkg/deletion).
+	&migrations.UserPurgeAt{},
 }
 
 type AppModule struct{}

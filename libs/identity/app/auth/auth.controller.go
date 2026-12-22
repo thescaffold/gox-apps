@@ -215,6 +215,9 @@ func (c *AuthController) Initiate(dto *InitiateDto) types.Output {
 		return response.BadRequest(title,
 			c.lang.Translate("apps.identity.app.post.initiate.error.duplicate", nil, pref))
 	}
+	if out := c.requirePow(dto.PowChallenge, dto.PowSolution, title); out != nil {
+		return out
+	}
 
 	key := registerInitiatePrefix + dto.Ref + ":" + dto.Type
 	id := ""

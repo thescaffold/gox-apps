@@ -131,3 +131,9 @@ With `IDENTITY_ABUSE_CONTROL=true`, identity keeps counters and lockouts in Post
 - **Per sign-in name** (as typed, so an unknown name locks like a real one): from the fifth wrong password, `POST /login` locks the name for a minute, then twice as long after each further failure, up to an hour. A right password clears the count, a quiet day forgives it, and a password reset lifts the lock.
 
 A refusal is **429** with `Retry-After` and the wait in words; the code is `rate_limited` or `locked`. Without the setting nothing is counted and nothing changes.
+
+## Proof of work at sign-up (`IDENTITY_POW_REQUIRED`, `pkg/pow`)
+
+A self-hosted stand-in for a captcha. `POST /pow/challenge` (open) answers `{challenge, bits, expiresAt, required, algorithm, rule}`: find any string `s` for which SHA-256(`challenge + ":" + s`) starts with `bits` zero bits (`IDENTITY_POW_BITS`, default 16, about 65,000 hashes, well under a second in a browser; at most 28). Challenges are signed with a key derived from `JWT_SECRET` and live 10 minutes.
+
+With `IDENTITY_POW_REQUIRED=true`, `POST /initiate` (sign-up) and `POST /otp` (a passwordless code) need `powChallenge` and `powSolution` in the body: **400** `proof_of_work_required` without them, `proof_of_work` when they don't hold or were used already (`IdentityPowSpent` remembers each one until it expires). `pow.Solve` finds a solution in Go (tests, native clients). Without the setting nothing is asked.

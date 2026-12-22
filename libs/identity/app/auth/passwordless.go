@@ -23,6 +23,9 @@ type OtpRequestDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
 	Ref      string            `json:"ref"      binding:"required"` // email or phone
 	ClientId string            `json:"clientId" binding:"required"`
+	// A solved POST /pow/challenge, asked for when IDENTITY_POW_REQUIRED is on.
+	PowChallenge string `json:"powChallenge"`
+	PowSolution  string `json:"powSolution"`
 }
 
 // OtpVerifyDto carries POST /otp/verify.
@@ -54,6 +57,9 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 		return c.ssoEnforcedResponse(dto.Ctx.Preference)
 	}
 	if out := c.limitAddress(context.Background(), "otp-send", dto.Ctx, limitSend, title); out != nil {
+		return out
+	}
+	if out := c.requirePow(dto.PowChallenge, dto.PowSolution, title); out != nil {
 		return out
 	}
 	code, err := c.signin.Issue(context.Background(), ref, dto.ClientId)

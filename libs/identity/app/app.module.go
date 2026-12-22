@@ -88,6 +88,8 @@ var Migrations = []sql.Migration{
 	&migrations.SsoSamlSigning{},
 	// Rate limits and lockouts (pkg/abuse, IDENTITY_ABUSE_CONTROL).
 	&migrations.CreateIdentityAbuseControl{},
+	// Proof-of-work challenges already used (pkg/pow, IDENTITY_POW_REQUIRED).
+	&migrations.CreateIdentityPowSpent{},
 }
 
 type AppModule struct{}

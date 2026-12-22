@@ -14,6 +14,8 @@ var ROUTES = router.ForRoutes(
 	router.Post("/oauth/web/access-token", []any{AuthController{}, "OAuthAccessToken"}),
 	router.Post("/oauth/server/access-token", []any{AuthController{}, "OAuthAccessToken"}),
 	router.Post("/oauth/device/access-token", []any{AuthController{}, "OAuthAccessToken"}),
+	// A proof-of-work challenge for the sign-up and code forms (pow.go).
+	router.Post("/pow/challenge", []any{AuthController{}, "PowChallenge"}, requestInfo()...),
 	router.Post("/initiate", []any{AuthController{}, "Initiate"}, requestInfo()...),
 	router.Post("/verify", []any{AuthController{}, "Verify"}),
 	router.Post("/secret", []any{AuthController{}, "Secret"}, requestInfo()...),

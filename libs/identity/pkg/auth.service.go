@@ -2,6 +2,8 @@ package pkg
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -127,6 +129,15 @@ func (s *AuthService) jwtSecret() string {
 		return v
 	}
 	return "changeme"
+}
+
+// DerivedKey is a key for one purpose (label), derived from the token signing
+// secret so every instance of the host agrees on it without another setting
+// (the proof-of-work challenges).
+func (s *AuthService) DerivedKey(label string) []byte {
+	h := hmac.New(sha256.New, []byte(s.jwtSecret()))
+	h.Write([]byte("identity:" + label))
+	return h.Sum(nil)
 }
 
 func (s *AuthService) hmacKey() string {

@@ -11,6 +11,9 @@ type InitiateDto struct {
 	Ref      string            `json:"ref"      binding:"required"`
 	Type     string            `json:"type"     binding:"required"`
 	ClientId string            `json:"clientId" binding:"required"`
+	// A solved POST /pow/challenge, asked for at sign-up when IDENTITY_POW_REQUIRED is on.
+	PowChallenge string `json:"powChallenge"`
+	PowSolution  string `json:"powSolution"`
 }
 
 // VerifyDto carries POST /verify and POST /reset-secret/verify — both just

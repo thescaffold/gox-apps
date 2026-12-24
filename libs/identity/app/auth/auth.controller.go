@@ -791,8 +791,7 @@ func (c *AuthController) bootstrapWorkspace(u *identityuser.User, clientId strin
 	if local == "" {
 		local = u.Name
 	}
-	_ = c.assignHandle(ws, "", local, "")
-	if err := c.workspaceEntity.Insert(ws); err != nil {
+	if err := c.insertWithHandle(ws, "", local, ""); err != nil {
 		return nil
 	}
 	owner := "owner"

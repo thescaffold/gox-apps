@@ -299,7 +299,8 @@ func (s *ProviderService) smsProvider(providerList string, msg SMSMessage) bool 
 }
 
 func (s *ProviderService) smsProviderErr(ctx context.Context, providerList string, msg SMSMessage) (string, error) {
-	return sendWithFailoverErr("sms", providerList, func(name string) error { return s.smsOne(ctx, name, msg) })
+	return sendWithFailoverErr("sms", providerList, func(name string) error { return s.smsOne(ctx, name, msg) },
+		func(err error) bool { return msg.Once && OutcomeUnknown(err) })
 }
 
 func (s *ProviderService) smsOne(ctx context.Context, name string, msg SMSMessage) error {

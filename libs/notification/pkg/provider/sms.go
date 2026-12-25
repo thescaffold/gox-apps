@@ -38,16 +38,9 @@ func RegisterSMSSender(name string, send SMSSender) {
 	customMu.Unlock()
 }
 
-var stopOnUnknown atomic.Bool
-
-// StopSMSOnUnknownOutcome chooses what failover does when a provider's outcome is unknown. Off, the
-// default, the next provider is tried: the message is more likely to arrive, and may arrive twice.
-// On, failover stops there: the message is never sent twice, and may not arrive. Such failures
-// count towards the circuit breaker either way, so an ailing provider is soon passed over.
-func StopSMSOnUnknownOutcome(on bool) { stopOnUnknown.Store(on) }
-
 // SendSMS sends msg now through the configured provider(s) and names the one used. It keeps no log
 // and asks no gate: it is for a host with its own queue and rules.
+// SMSMessage.Once chooses between sending twice and not at all when an outcome is unknown.
 func (s *ProviderService) SendSMS(ctx context.Context, msg SMSMessage) (string, error) {
 	return s.smsProviderErr(ctx, resolveProvider("sms"), msg)
 }

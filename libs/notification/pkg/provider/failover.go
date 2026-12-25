@@ -168,8 +168,9 @@ func sendWithFailover(channel, list string, send func(name string) bool) bool {
 }
 
 // sendWithFailoverErr is sendWithFailover that names the provider that took
-// the message (or was tried last) and says why the last attempt failed.
-func sendWithFailoverErr(channel, list string, send func(name string) error) (string, error) {
+// the message (or was tried last) and says why the last attempt failed. A
+// failure stop answers true to is not handed to the next provider.
+func sendWithFailoverErr(channel, list string, send func(name string) error, stop ...func(error) bool) (string, error) {
 	names := splitProviders(list)
 	if len(names) == 0 {
 		return "", fmt.Errorf("no %s provider is set", channel)
@@ -186,8 +187,10 @@ func sendWithFailoverErr(channel, list string, send func(name string) error) (st
 		if err == nil {
 			return name, nil
 		}
-		if channel == "sms" && stopOnUnknown.Load() && OutcomeUnknown(err) {
-			return name, err // it may have gone: the next provider would send it twice
+		for _, f := range stop {
+			if f(err) {
+				return name, err
+			}
 		}
 		last, lastErr = name, err
 	}

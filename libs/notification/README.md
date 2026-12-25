@@ -135,13 +135,13 @@ A provider that fails `NOTIFICATION_BREAKER_FAILS` times in a row (default 3) is
 
 An SMS attempt ends in one of three ways. **Taken**: the provider said so. **Refused**: it answered 4xx or named a reason, or could not be reached at all; the next provider is always tried. **Unknown**: it was reached but timed out, broke off, answered 5xx or gave an answer that cannot be read, so the message may have gone (`provider.OutcomeUnknown(err)`).
 
-After an unknown outcome the next provider is tried by default, which can send a message twice. `provider.StopSMSOnUnknownOutcome(true)` stops there instead. Unknown outcomes count towards the circuit breaker, so a provider that keeps timing out is passed over after a few messages either way.
+After an unknown outcome the next provider is tried by default, which can send a message twice: right for a sign-in code, which must arrive. A host that sends with `SendSMS` sets `Once` on a message that must not go out twice, and failover then stops there. Unknown outcomes count towards the circuit breaker, so a provider that keeps timing out is passed over after a few messages either way.
 
 `TERMII_CHANNEL` picks Termii's route (default `generic`; `dnd` also reaches numbers on the do-not-disturb list, once Termii enables it for the account). `provider.RegisterSMSSender(name, func(ctx, msg) error)` adds an SMS provider that says why a message did not go.
 
 ### SMS size, a gate, and a host's own queue
 
-- `pkg/sms`: `Measure(text)` answers the encoding (GSM-7 or UCS-2) and the number of parts a text is billed as. `Fold(text)` writes it in GSM-7 where little is lost ("Ọláolúwa" becomes "Olaoluwa"); letters of another script are kept.
+- `pkg/sms`: `Measure(text)` answers the encoding (GSM-7 or UCS-2) and the number of parts a text is billed as. `Fold(text)` writes it in GSM-7 where little is lost ("Ọláolúwa" becomes "Olaoluwa"); letters of another script are kept, with their marks and vowel signs.
 - `provider.SetSMSGate(func(ctx, provider.SMSRequest) error)` asks the host before every SMS a notification sends: a budget, or a limit per number. Its error is recorded and nothing is sent. No gate is set by default.
 - `ProviderService.SendSMS(ctx, msg)` sends one SMS now with failover, with no log row and no gate, for a host that keeps its own queue.
 

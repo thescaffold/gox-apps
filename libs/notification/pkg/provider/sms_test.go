@@ -76,7 +76,10 @@ func smsFixture(t *testing.T, termii, at func(http.ResponseWriter)) (*ProviderSe
 	return &ProviderService{termii: &TermiiProvider{client: client}, africastalking: &AfricastalkingProvider{client: client}}, a, b
 }
 
-var hello = SMSMessage{To: "+2348030000001", Text: "Hello"}
+var (
+	hello = SMSMessage{To: "+2348030000001", Text: "Hello"}
+	once  = SMSMessage{To: "+2348030000001", Text: "Hello", Once: true}
+)
 
 func TestSMSRequestsAsTheProvidersExpectThem(t *testing.T) {
 	s, termii, at := smsFixture(t, says(200, termiiOK), says(201, atOK))
@@ -101,8 +104,8 @@ func TestSMSRequestsAsTheProvidersExpectThem(t *testing.T) {
 	}
 }
 
-// A refusal always fails over. An unknown outcome does by default, and does not once the host
-// chose never to send twice.
+// A refusal always fails over. An unknown outcome does by default, and does not for a message
+// that is to be sent once.
 func TestSMSFailoverByOutcome(t *testing.T) {
 	slow := func(w http.ResponseWriter) { time.Sleep(600 * time.Millisecond); _, _ = io.WriteString(w, termiiOK) }
 	for _, c := range []struct {
@@ -121,9 +124,8 @@ func TestSMSFailoverByOutcome(t *testing.T) {
 		{"an answer with no code", says(200, `{}`), true},
 	} {
 		for _, stop := range []bool{false, true} {
-			StopSMSOnUnknownOutcome(stop)
 			s, termii, at := smsFixture(t, c.first, says(201, atOK))
-			used, err := s.SendSMS(context.Background(), hello)
+			used, err := s.SendSMS(context.Background(), SMSMessage{To: hello.To, Text: hello.Text, Once: stop})
 			if termii.count() != 1 {
 				t.Errorf("%s: the first provider was asked %d times", c.name, termii.count())
 			}
@@ -136,12 +138,9 @@ func TestSMSFailoverByOutcome(t *testing.T) {
 			}
 		}
 	}
-	StopSMSOnUnknownOutcome(false)
 }
 
 func TestSMSProviderThatCannotBeReachedIsNotUnknown(t *testing.T) {
-	StopSMSOnUnknownOutcome(true)
-	defer StopSMSOnUnknownOutcome(false)
 	s, _, at := smsFixture(t, nil, says(201, atOK))
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -149,19 +148,17 @@ func TestSMSProviderThatCannotBeReachedIsNotUnknown(t *testing.T) {
 	}
 	t.Setenv("TERMII_BASE_URL", "http://"+l.Addr().String())
 	_ = l.Close() // nothing listens there now
-	if used, err := s.SendSMS(context.Background(), hello); err != nil || used != "africastalking" || at.count() != 1 {
+	if used, err := s.SendSMS(context.Background(), once); err != nil || used != "africastalking" || at.count() != 1 {
 		t.Fatalf("%s %v", used, err)
 	}
 }
 
 // Unknown outcomes open the circuit, so an ailing first provider stops swallowing messages.
 func TestSMSUnknownOutcomesOpenTheCircuit(t *testing.T) {
-	StopSMSOnUnknownOutcome(true)
-	defer StopSMSOnUnknownOutcome(false)
 	t.Setenv("NOTIFICATION_BREAKER_FAILS", "2")
 	s, termii, at := smsFixture(t, says(503, ``), says(201, atOK))
 	for i := 0; i < 5; i++ {
-		_, _ = s.SendSMS(context.Background(), hello)
+		_, _ = s.SendSMS(context.Background(), once)
 	}
 	if termii.count() != 2 || at.count() != 3 {
 		t.Fatalf("termii %d, africastalking %d; want 2 and 3", termii.count(), at.count())

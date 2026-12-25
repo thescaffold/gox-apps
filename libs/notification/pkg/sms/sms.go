@@ -99,13 +99,22 @@ var plain = map[rune]string{
 	'ə': "e", 'Ə': "E", 'ǝ': "e", 'Ǝ': "E", 'ɛ': "e", 'Ɛ': "E", 'ɔ': "o", 'Ɔ': "O",
 }
 
+// Joiners shape the letters around them in Indic and Arabic scripts.
+const zwnj, zwj = '\u200c', '\u200d'
+
 // Fold writes text in GSM-7 where a reader loses little by it: marks GSM-7 lacks come off letters
 // ("Ọláolúwa" is "Olaoluwa"), typographic quotes and dashes become plain ones, and symbols with no
-// plain form (emoji) are left out. Letters of another script stay as they are, so the text is then
-// sent in UCS-2: Measure says so.
+// plain form (emoji) are left out. Letters of another script stay as they are, with the marks,
+// vowel signs and joiners that belong to them, so the text is then sent in UCS-2: Measure says so.
 func Fold(text string) string {
 	var b strings.Builder
+	kept := false // the last letter stayed in its own script, and so do the marks on it
 	for _, r := range norm.NFC.String(text) {
+		if kept && (unicode.In(r, unicode.Mn, unicode.Me) || r == zwnj || r == zwj) {
+			b.WriteRune(r)
+			continue
+		}
+		kept = false
 		if width[r] > 0 {
 			b.WriteRune(r)
 			continue
@@ -138,6 +147,7 @@ func Fold(text string) string {
 			b.WriteString(letters.String())
 		} else {
 			b.WriteRune(r)
+			kept = true
 		}
 	}
 	return b.String()

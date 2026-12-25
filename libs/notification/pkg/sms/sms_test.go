@@ -58,8 +58,21 @@ func TestFold(t *testing.T) {
 			t.Errorf("%q is still %s", got, m.Encoding)
 		}
 	}
-	// Another script is kept, not guessed at.
-	if got := Fold("Aisha عائشة"); got != "Aisha عائشة" || Measure(got).Encoding != UCS2 {
-		t.Errorf("another script: %q", got)
+	// Another script is kept, not guessed at, and so are the marks its letters need.
+	for in, want := range map[string]string{
+		"Aisha عائشة":      "Aisha عائشة",
+		"مُحَمَّد":         "مُحَمَّد",
+		"कुमार":            "कुमार",
+		"क्\u200dष":        "क्\u200dष",
+		"می\u200cخواهم":    "می\u200cخواهم",
+		"ผู้ใหญ่":          "ผู้ใหญ่",
+		"தமிழ்":            "தமிழ்",
+		"አማርኛ":             "አማርኛ",
+		"कुमार Ṣọlá":       "कुमार Sola",
+		"कु 🎉\ufe0f\u200d": "कु ",
+	} {
+		if got := Fold(in); got != want || Measure(got).Encoding != UCS2 {
+			t.Errorf("another script: Fold(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

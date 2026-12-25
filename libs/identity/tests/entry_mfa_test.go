@@ -18,6 +18,7 @@ import (
 	"github.com/thescaffold/gox-apps/libs/identity/app/user"
 	identitypkg "github.com/thescaffold/gox-apps/libs/identity/pkg"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/invitation"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"gorm.io/gorm"
 )
@@ -203,6 +204,45 @@ func TestEntryMfa_NoWayInSkipsIt(t *testing.T) {
 	entry.Use(&rules)
 	if sw := decode(t, w.r.ctl.SwitchWorkspace(&auth.SwitchWorkspaceDto{Ctx: old, WorkspaceId: w.ws})); sw.code != 200 {
 		t.Fatalf("without the rule: %d", sw.code)
+	}
+}
+
+// Someone new who joins from an invitation is asked for the second factor too: they have joined and
+// are signed in, and the answer says what is left to do.
+func TestEntryMfa_ANewAdminJoinsAndIsToldToSetOneUp(t *testing.T) {
+	t.Setenv("IDENTITY_SELF_SERVICE_WORKSPACES", "false")
+	r, w := policyRig(t)
+	owner := w.adminUser()
+	r.enroll(owner, w.ws)
+	if rep := w.setPolicy(owner, true, "admins"); rep.code != 200 {
+		t.Fatalf("set: %d %v", rep.code, rep.body)
+	}
+	invitation.AllowSignUp(true)
+	t.Cleanup(func() { invitation.AllowSignUp(false) })
+	email := "new-" + uuid.NewString()[:8] + "@outside.test"
+	sent, _, err := (&invitation.Service{DB: w.r.db}).Invite(context.Background(), w.ws, w.r.client, owner.Id, []string{email}, "admin")
+	if err != nil || len(sent) != 1 {
+		t.Fatalf("invite: %v %v", sent, err)
+	}
+	in := decode(t, w.r.ctl.InvitationRegister(&auth.InvitationRegisterDto{Site: siteFor(w.ws), Token: sent[0].Token, ClientId: w.r.client,
+		FirstName: "Ngozi", LastName: "Eze", Secret: testPassword, ConfirmSecret: testPassword}))
+	if in.code != 200 || in.data()["workspaceId"] != w.ws {
+		t.Fatalf("register: %d %v", in.code, in.body)
+	}
+	if got := opens(in); len(got) != 0 || gates(in)[w.ws] != entry.ReasonSetup {
+		t.Fatalf("opens %v, gated %v", got, gates(in))
+	}
+	if ws := tokenClaims(t, in.data()["accessToken"])["workspaceId"]; ws != "" && ws != nil {
+		t.Fatalf("a token for %v, which is shut", ws)
+	}
+	ctx := ctxFrom(t, in.data()["accessToken"])
+	start := decode(t, w.r.ctl.MfaTotpStart(&auth.MfaProofDto{Ctx: ctx}))
+	if start.code != 200 {
+		t.Fatalf("set up: %d %v", start.code, start.body)
+	}
+	decode(t, w.r.ctl.MfaTotpConfirm(&auth.MfaTotpConfirmDto{Ctx: ctx, FactorId: start.data()["factorId"].(string), Code: r.code(start.data()["secret"].(string))}))
+	if sw := decode(t, w.r.ctl.SwitchWorkspace(&auth.SwitchWorkspaceDto{Ctx: ctx, WorkspaceId: w.ws})); sw.code != 200 {
+		t.Fatalf("after setting one up: %d %v", sw.code, sw.body)
 	}
 }
 

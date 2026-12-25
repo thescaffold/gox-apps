@@ -103,7 +103,13 @@ func (c *AuthController) InvitationRegister(dto *InvitationRegisterDto) types.Ou
 	identityuser.Created(c.tracker, u, dto.ClientId, ws, "invitation")
 
 	deviceID, sessionID := c.bootstrapDevice(u.Id, dto.ClientId, dto.UserAgent, cookieValue(dto.Cookie, DeviceCookie))
-	access, refresh, err := c.auth.IssueTokens(u, dto.ClientId, ws, sessionID)
+	// The workspace may ask for more before it opens (pkg/entry): they have joined and are signed
+	// in, and are told what it asks for.
+	opened := ws
+	if _, ok := c.mayOpen(u, ws, sessionID); !ok {
+		opened = c.startWorkspace(u, dto.ClientId, sessionID, dto.Site)
+	}
+	access, refresh, err := c.auth.IssueTokens(u, dto.ClientId, opened, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, err.Error())
 	}

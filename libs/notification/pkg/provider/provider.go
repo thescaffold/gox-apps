@@ -173,7 +173,10 @@ func (s *ProviderService) Send(log *notificationlog.Log) {
 			if channel == "email" {
 				used, sendErr = s.emailProviderErr(provider, EmailMessage{To: to, Subject: log.Subject, HTML: rendered, Headers: headersFrom(data)})
 			} else {
-				used, sendErr = s.smsProviderErr(provider, SMSMessage{To: to, Subject: log.Subject, Text: rendered})
+				if sendErr = askSMSGate(context.Background(), log, to, rendered); sendErr != nil {
+					break
+				}
+				used, sendErr = s.smsProviderErr(context.Background(), provider, SMSMessage{To: to, Subject: log.Subject, Text: rendered})
 			}
 		case "web":
 			if !s.saveWebMessage(log, to, render(public), publicRaw) {
@@ -291,33 +294,36 @@ func (s *ProviderService) emailOne(name string, msg EmailMessage) error {
 // implement sms, so any other name yields false (as mailgun/zoho do in TS);
 // with a list, the next provider is tried.
 func (s *ProviderService) smsProvider(providerList string, msg SMSMessage) bool {
-	_, err := s.smsProviderErr(providerList, msg)
+	_, err := s.smsProviderErr(context.Background(), providerList, msg)
 	return err == nil
 }
 
-func (s *ProviderService) smsProviderErr(providerList string, msg SMSMessage) (string, error) {
-	return sendWithFailoverErr("sms", providerList, func(name string) error {
-		if s.smsOne(name, msg) {
-			return nil
-		}
-		return errRefused(name)
-	})
+func (s *ProviderService) smsProviderErr(ctx context.Context, providerList string, msg SMSMessage) (string, error) {
+	return sendWithFailoverErr("sms", providerList, func(name string) error { return s.smsOne(ctx, name, msg) },
+		func(err error) bool { return msg.Once && OutcomeUnknown(err) })
 }
 
-func (s *ProviderService) smsOne(name string, msg SMSMessage) bool {
-	if f, ok := customSMSFor(name); ok {
-		return f(msg)
+func (s *ProviderService) smsOne(ctx context.Context, name string, msg SMSMessage) error {
+	if f, ok := customSMSSenderFor(name); ok {
+		return f(ctx, msg)
 	}
-	switch name {
-	case "capture":
-		return capture(Captured{Channel: "sms", To: msg.To, Subject: msg.Subject, Text: msg.Text, HTML: msg.HTML})
-	case "termii":
-		return s.termii.SMS(msg)
-	case "africastalking":
-		return s.africastalking.SMS(msg)
-	default:
-		return false
+	ok := false
+	if f, found := customSMSFor(name); found {
+		ok = f(msg)
+	} else {
+		switch name {
+		case "capture":
+			ok = capture(Captured{Channel: "sms", To: msg.To, Subject: msg.Subject, Text: msg.Text, HTML: msg.HTML})
+		case "termii":
+			return s.termii.Send(ctx, msg)
+		case "africastalking":
+			return s.africastalking.Send(ctx, msg)
+		}
 	}
+	if !ok {
+		return errRefused(name)
+	}
+	return nil
 }
 
 // saveWebMessage leaves the in-app message: the rendered web template as its

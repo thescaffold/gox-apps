@@ -100,6 +100,8 @@ var Migrations = []sql.Migration{
 	&migrations.RefreshTokenRotation{},
 	// The devices each person signed in from (IDENTITY_NEW_DEVICE_NOTICE).
 	&migrations.CreateIdentityKnownDevices{},
+	// Roles held over a unit, built-in role keys, host-defined unit kinds (org.SetRules).
+	&migrations.IdentityScopedRoles{},
 }
 
 type AppModule struct{}

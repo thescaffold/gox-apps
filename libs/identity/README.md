@@ -184,3 +184,12 @@ By default `POST /refresh` issues an access token and the refresh token stays th
 ## New-sign-in notice (`IDENTITY_NEW_DEVICE_NOTICE`)
 
 With `IDENTITY_NEW_DEVICE_NOTICE=true`, identity remembers the devices each person signs in from (`IdentityKnownDevices`), and the first sign-in from one they never used, when they have used another, sends a notice (template `new-sign-in`, data `device` such as "Chrome on macOS", `when`, `ip`, `link`) by email, or by SMS for an account with only a phone.
+
+## Units and roles over them
+
+A team is also a unit of the organisation. A role can be given over the whole workspace, or over one
+unit and everything beneath it (`unitId` on `POST /org/roles/:id/assignments`). What is held over a
+unit is never in a token: read it with `org.Service.UnitGrants` and `Below`. A host can set its own
+unit kinds, make names unique beneath a parent instead of in the workspace, refuse a deletion and
+limit who grants what (`org.SetRules`), keep built-in roles (`SeedRole`), and record each change in
+its transaction (`org.SetChangeObserver`). Without these, identity behaves as it always has.

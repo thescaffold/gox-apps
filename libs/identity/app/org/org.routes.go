@@ -15,6 +15,8 @@ import (
 //	GET    /org/teams                                teams, groups and departments
 //	POST   /org/teams                                create (admin)
 //	PUT    /org/teams/:id                            rename, re-describe, move (admin)
+//	PUT    /org/teams/:id/kind                       change its kind (admin)
+//	GET    /org/teams/:id/move?parentId=             who a move would give and cost access (admin)
 //	DELETE /org/teams/:id                            delete (admin)
 //	GET    /org/teams/:id/members                    who is in it
 //	POST   /org/teams/:id/members                    add or change a person (admin)
@@ -24,8 +26,8 @@ import (
 //	PUT    /org/roles/:id                            change (admin)
 //	DELETE /org/roles/:id                            delete (admin)
 //	GET    /org/roles/:id/assignments                who holds it (admin)
-//	POST   /org/roles/:id/assignments                give to a person or team (admin)
-//	DELETE /org/roles/:id/assignments/:subjectType/:subjectId   take it away (admin)
+//	POST   /org/roles/:id/assignments                give to a person or team, over a unit with unitId (admin)
+//	DELETE /org/roles/:id/assignments/:subjectType/:subjectId   take it away, ?unitId= when over a unit (admin)
 var ROUTES = router.ForRoutes(
 	router.Get("/org/members", []any{OrgController{}, "Members"}, auth.RequireUser()...),
 	router.Get("/org/seats", []any{OrgController{}, "Seats"}, auth.RequireUser()...),
@@ -36,6 +38,8 @@ var ROUTES = router.ForRoutes(
 	router.Get("/org/teams", []any{OrgController{}, "ListTeams"}, auth.RequireUser()...),
 	router.Post("/org/teams", []any{OrgController{}, "CreateTeam"}, auth.RequireUser()...),
 	router.Put("/org/teams/:id", []any{OrgController{}, "UpdateTeam"}, auth.RequireUser()...),
+	router.Put("/org/teams/:id/kind", []any{OrgController{}, "SetTeamKind"}, auth.RequireUser()...),
+	router.Get("/org/teams/:id/move", []any{OrgController{}, "PreviewMove"}, auth.RequireUser()...),
 	router.Delete("/org/teams/:id", []any{OrgController{}, "DeleteTeam"}, auth.RequireUser()...),
 	router.Get("/org/teams/:id/members", []any{OrgController{}, "TeamMembers"}, auth.RequireUser()...),
 	router.Post("/org/teams/:id/members", []any{OrgController{}, "AddTeamMember"}, auth.RequireUser()...),

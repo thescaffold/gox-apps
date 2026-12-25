@@ -147,6 +147,8 @@ type Team struct {
 	CreatedAt   time.Time `json:"createdAt" gorm:"column:created_at"`
 	// Members is filled by ListTeams.
 	Members int `json:"members" gorm:"->;column:members"`
+	// NameScope is what Name is unique within (Rules.NamesPerParent).
+	NameScope string `json:"-" gorm:"column:name_scope"`
 }
 
 func (Team) TableName() string { return "IdentityTeams" }
@@ -194,23 +196,29 @@ func (s *Service) CreateTeam(ctx context.Context, ws, name, kind, description, p
 	if kind == "" {
 		kind = KindTeam
 	}
-	if kind != KindTeam && kind != KindGroup && kind != KindDepartment {
-		return nil, fmt.Errorf("%w: kind must be team, group or department", ErrInvalid)
-	}
 	t := &Team{ID: uuid.NewString(), WorkspaceID: ws, Name: name, Kind: kind, Description: description, CreatedAt: time.Now().UTC()}
-	if parentID != "" {
-		if _, err := s.team(ctx, ws, parentID); err != nil {
-			return nil, fmt.Errorf("%w: the parent is not in this workspace", ErrInvalid)
+	err = s.write(ctx, ws, func(s *Service) (Change, error) {
+		if err := s.checkKind(ctx, ws, kind); err != nil {
+			return Change{}, err
 		}
-		t.ParentID = &parentID
-	}
-	if err := s.DB.WithContext(ctx).Create(t).Error; err != nil {
-		if isDuplicate(err) {
-			return nil, ErrDuplicate
+		if parentID != "" {
+			if _, err := s.team(ctx, ws, parentID); err != nil {
+				return Change{}, fmt.Errorf("%w: the parent is not in this workspace", ErrInvalid)
+			}
+			t.ParentID = &parentID
 		}
+		t.NameScope = nameScope(t.ParentID)
+		if err := s.DB.WithContext(ctx).Create(t).Error; err != nil {
+			if isDuplicate(err) {
+				return Change{}, ErrDuplicate
+			}
+			return Change{}, err
+		}
+		return Change{Action: "team.created", SubjectType: "team", SubjectID: t.ID, Detail: map[string]any{"name": t.Name, "kind": t.Kind, "parentId": parentID}}, nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	s.log(ctx, ws, "team.created", "team", t.ID, map[string]any{"name": t.Name, "kind": t.Kind})
 	return t, nil
 }
 
@@ -228,75 +236,100 @@ func (s *Service) ListTeams(ctx context.Context, ws string) ([]Team, error) {
 // UpdateTeam renames, re-describes or moves a team. parentID nil leaves the
 // parent alone; a pointer to "" makes it top level.
 func (s *Service) UpdateTeam(ctx context.Context, ws, id string, name, description *string, parentID *string) (*Team, error) {
-	t, err := s.team(ctx, ws, id)
+	var t *Team
+	err := s.write(ctx, ws, func(s *Service) (Change, error) {
+		var err error
+		if t, err = s.team(ctx, ws, id); err != nil {
+			return Change{}, err
+		}
+		if name != nil {
+			if t.Name, err = cleanName(*name); err != nil {
+				return Change{}, err
+			}
+		}
+		if description != nil {
+			if t.Description, err = cleanDesc(*description); err != nil {
+				return Change{}, err
+			}
+		}
+		detail := map[string]any{"name": t.Name}
+		if parentID != nil {
+			from := ""
+			if t.ParentID != nil {
+				from = *t.ParentID
+			}
+			if *parentID == "" {
+				t.ParentID = nil
+			} else {
+				if _, err := s.team(ctx, ws, *parentID); err != nil {
+					return Change{}, fmt.Errorf("%w: the parent is not in this workspace", ErrInvalid)
+				}
+				ancestors, err := s.ancestors(ctx, ws, *parentID)
+				if err != nil {
+					return Change{}, err
+				}
+				if *parentID == id || ancestors[id] {
+					return Change{}, ErrCycle
+				}
+				t.ParentID = parentID
+			}
+			if from != *parentID {
+				detail["movedFrom"], detail["movedTo"] = from, *parentID
+				t.NameScope = nameScope(t.ParentID)
+			}
+		}
+		if err := s.DB.WithContext(ctx).Model(&Team{}).Where("id = ? AND workspace_id = ?", id, ws).
+			Updates(map[string]any{"name": t.Name, "description": t.Description, "parent_id": t.ParentID, "name_scope": t.NameScope}).Error; err != nil {
+			if isDuplicate(err) {
+				return Change{}, ErrDuplicate
+			}
+			return Change{}, err
+		}
+		return Change{Action: "team.updated", SubjectType: "team", SubjectID: id, Detail: detail}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if name != nil {
-		if t.Name, err = cleanName(*name); err != nil {
-			return nil, err
-		}
-	}
-	if description != nil {
-		if t.Description, err = cleanDesc(*description); err != nil {
-			return nil, err
-		}
-	}
-	if parentID != nil {
-		if *parentID == "" {
-			t.ParentID = nil
-		} else {
-			if _, err := s.team(ctx, ws, *parentID); err != nil {
-				return nil, fmt.Errorf("%w: the parent is not in this workspace", ErrInvalid)
-			}
-			ancestors, err := s.ancestors(ctx, ws, *parentID)
-			if err != nil {
-				return nil, err
-			}
-			if *parentID == id || ancestors[id] {
-				return nil, ErrCycle
-			}
-			t.ParentID = parentID
-		}
-	}
-	if err := s.DB.WithContext(ctx).Model(&Team{}).Where("id = ? AND workspace_id = ?", id, ws).
-		Updates(map[string]any{"name": t.Name, "description": t.Description, "parent_id": t.ParentID}).Error; err != nil {
-		if isDuplicate(err) {
-			return nil, ErrDuplicate
-		}
-		return nil, err
-	}
-	s.log(ctx, ws, "team.updated", "team", id, map[string]any{"name": t.Name})
 	return t, nil
 }
 
-// DeleteTeam removes a team, its memberships and the roles it held. A team that
-// still has teams beneath it is refused.
+// DeleteTeam removes a team, its memberships and the roles it held. A team that still has teams
+// beneath it, or that someone holds a role over, is refused.
 func (s *Service) DeleteTeam(ctx context.Context, ws, id string) error {
-	team, err := s.team(ctx, ws, id)
-	if err != nil {
-		return err
-	}
-	var kids int64
-	if err := s.DB.WithContext(ctx).Model(&Team{}).Where("workspace_id = ? AND parent_id = ?", ws, id).Count(&kids).Error; err != nil {
-		return err
-	}
-	if kids > 0 {
-		return ErrHasChild
-	}
-	if err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`DELETE FROM "IdentityTeamMembers" WHERE team_id = ? AND workspace_id = ?`, id, ws).Error; err != nil {
-			return err
+	return s.write(ctx, ws, func(s *Service) (Change, error) {
+		team, err := s.team(ctx, ws, id)
+		if err != nil {
+			return Change{}, err
 		}
-		if err := tx.Exec(`DELETE FROM "IdentityRoleAssignments" WHERE workspace_id = ? AND subject_type = 'team' AND subject_id = ?`, ws, id).Error; err != nil {
-			return err
+		var kids, scoped int64
+		if err := s.DB.WithContext(ctx).Model(&Team{}).Where("workspace_id = ? AND parent_id = ?", ws, id).Count(&kids).Error; err != nil {
+			return Change{}, err
 		}
-		return tx.Exec(`DELETE FROM "IdentityTeams" WHERE id = ? AND workspace_id = ?`, id, ws).Error
-	}); err != nil {
-		return err
-	}
-	s.log(ctx, ws, "team.deleted", "team", id, map[string]any{"name": team.Name})
-	return nil
+		if kids > 0 {
+			return Change{}, ErrHasChild
+		}
+		if err := s.DB.WithContext(ctx).Table(`"IdentityRoleAssignments"`).Where("workspace_id = ? AND scope_unit_id = ?", ws, id).Count(&scoped).Error; err != nil {
+			return Change{}, err
+		}
+		if scoped > 0 {
+			return Change{}, fmt.Errorf("%w: people hold roles over it; take those away first", ErrInUse)
+		}
+		if fn := rules().BeforeDelete; fn != nil {
+			if err := fn(ctx, s.DB, ws, id); err != nil {
+				return Change{}, err
+			}
+		}
+		for _, q := range []string{
+			`DELETE FROM "IdentityTeamMembers" WHERE team_id = ? AND workspace_id = ?`,
+			`DELETE FROM "IdentityRoleAssignments" WHERE subject_type = 'team' AND subject_id = ? AND workspace_id = ?`,
+			`DELETE FROM "IdentityTeams" WHERE id = ? AND workspace_id = ?`,
+		} {
+			if err := s.DB.WithContext(ctx).Exec(q, id, ws).Error; err != nil {
+				return Change{}, err
+			}
+		}
+		return Change{Action: "team.deleted", SubjectType: "team", SubjectID: id, Detail: map[string]any{"name": team.Name}}, nil
+	})
 }
 
 // ancestors returns the ids of id and every team above it.
@@ -356,27 +389,33 @@ func (s *Service) AddMember(ctx context.Context, ws, teamID, userID, role string
 	if role != TeamLead && role != TeamMember {
 		return fmt.Errorf("%w: role must be lead or member", ErrInvalid)
 	}
-	if _, err := s.team(ctx, ws, teamID); err != nil {
-		return err
-	}
-	if ok, err := s.IsMember(ctx, ws, userID); err != nil {
-		return err
-	} else if !ok {
-		return ErrNotMember
-	}
-	var had int64
-	s.DB.WithContext(ctx).Table(`"IdentityTeamMembers"`).Where("team_id = ? AND user_id = ?", teamID, userID).Count(&had)
-	if err := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityTeamMembers" (team_id, user_id, workspace_id, role) VALUES (?, ?, ?, ?)
-		ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`, teamID, userID, ws, role).Error; err != nil {
-		return err
-	}
-	team, _ := s.team(ctx, ws, teamID)
-	name := ""
-	if team != nil {
+	name, added := "", false
+	err := s.write(ctx, ws, func(s *Service) (Change, error) {
+		team, err := s.team(ctx, ws, teamID)
+		if err != nil {
+			return Change{}, err
+		}
 		name = team.Name
+		if ok, err := s.IsMember(ctx, ws, userID); err != nil {
+			return Change{}, err
+		} else if !ok {
+			return Change{}, ErrNotMember
+		}
+		var had int64
+		if err := s.DB.WithContext(ctx).Table(`"IdentityTeamMembers"`).Where("team_id = ? AND user_id = ?", teamID, userID).Count(&had).Error; err != nil {
+			return Change{}, err
+		}
+		added = had == 0
+		if err := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityTeamMembers" (team_id, user_id, workspace_id, role) VALUES (?, ?, ?, ?)
+			ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`, teamID, userID, ws, role).Error; err != nil {
+			return Change{}, err
+		}
+		return Change{Action: "team.member.added", SubjectType: "team", SubjectID: teamID, Detail: map[string]any{"userId": userID, "role": role, "team": name}}, nil
+	})
+	if err != nil {
+		return err
 	}
-	s.log(ctx, ws, "team.member.added", "team", teamID, map[string]any{"userId": userID, "role": role, "team": name})
-	if had == 0 {
+	if added {
 		s.tell(ctx, ws, userID, "You were added to "+name, "You are now part of the "+name+" "+map[string]string{TeamLead: "team as its lead", TeamMember: "team"}[role]+".")
 	}
 	return nil
@@ -384,14 +423,15 @@ func (s *Service) AddMember(ctx context.Context, ws, teamID, userID, role string
 
 // RemoveMember takes a person out of a team; not being in it is not an error.
 func (s *Service) RemoveMember(ctx context.Context, ws, teamID, userID string) error {
-	if _, err := s.team(ctx, ws, teamID); err != nil {
-		return err
-	}
-	if err := s.DB.WithContext(ctx).Exec(`DELETE FROM "IdentityTeamMembers" WHERE team_id = ? AND user_id = ? AND workspace_id = ?`, teamID, userID, ws).Error; err != nil {
-		return err
-	}
-	s.log(ctx, ws, "team.member.removed", "team", teamID, map[string]any{"userId": userID})
-	return nil
+	return s.write(ctx, ws, func(s *Service) (Change, error) {
+		if _, err := s.team(ctx, ws, teamID); err != nil {
+			return Change{}, err
+		}
+		if err := s.DB.WithContext(ctx).Exec(`DELETE FROM "IdentityTeamMembers" WHERE team_id = ? AND user_id = ? AND workspace_id = ?`, teamID, userID, ws).Error; err != nil {
+			return Change{}, err
+		}
+		return Change{Action: "team.member.removed", SubjectType: "team", SubjectID: teamID, Detail: map[string]any{"userId": userID}}, nil
+	})
 }
 
 // TeamMembers lists a team's people, leads first.
@@ -411,7 +451,15 @@ func (s *Service) TeamMembers(ctx context.Context, ws, teamID string) ([]Person,
 type Member struct {
 	Person
 	Teams []string `json:"teams"` // team ids
-	Roles []string `json:"roles"` // custom role ids held directly
+	Roles []string `json:"roles"` // custom role ids held directly, over the whole workspace
+	// UnitRoles are the roles held directly over one unit.
+	UnitRoles []UnitRole `json:"unitRoles,omitempty"`
+}
+
+// UnitRole is a role held over a unit.
+type UnitRole struct {
+	RoleID string `json:"roleId"`
+	UnitID string `json:"unitId"`
 }
 
 // Members lists the workspace's people with their teams and directly-held roles.
@@ -432,16 +480,21 @@ func (s *Service) Members(ctx context.Context, ws string) ([]Member, error) {
 		teams[r.UserID] = append(teams[r.UserID], r.TeamID)
 	}
 	roles := map[string][]string{}
-	var ra []struct{ SubjectID, RoleID string }
-	if err := s.DB.WithContext(ctx).Raw(`SELECT subject_id AS subject_id, role_id AS role_id FROM "IdentityRoleAssignments" WHERE workspace_id = ? AND subject_type = 'user' ORDER BY role_id`, ws).Scan(&ra).Error; err != nil {
+	unitRoles := map[string][]UnitRole{}
+	var ra []struct{ SubjectID, RoleID, ScopeUnitID string }
+	if err := s.DB.WithContext(ctx).Raw(`SELECT subject_id AS subject_id, role_id AS role_id, scope_unit_id FROM "IdentityRoleAssignments" WHERE workspace_id = ? AND subject_type = 'user' ORDER BY role_id, scope_unit_id`, ws).Scan(&ra).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range ra {
+		if r.ScopeUnitID != "" {
+			unitRoles[r.SubjectID] = append(unitRoles[r.SubjectID], UnitRole{RoleID: r.RoleID, UnitID: r.ScopeUnitID})
+			continue
+		}
 		roles[r.SubjectID] = append(roles[r.SubjectID], r.RoleID)
 	}
 	out := make([]Member, len(people))
 	for i, p := range people {
-		out[i] = Member{Person: p, Teams: orEmpty(teams[p.UserID]), Roles: orEmpty(roles[p.UserID])}
+		out[i] = Member{Person: p, Teams: orEmpty(teams[p.UserID]), Roles: orEmpty(roles[p.UserID]), UnitRoles: unitRoles[p.UserID]}
 	}
 	return out, nil
 }
@@ -464,8 +517,10 @@ func (s *Service) TeamIDsOf(ctx context.Context, ws, userID string) ([]string, e
 
 // Role is a company-defined role.
 type Role struct {
-	ID          string    `json:"id" gorm:"column:id;primaryKey"`
-	WorkspaceID string    `json:"workspaceId" gorm:"column:workspace_id"`
+	ID          string `json:"id" gorm:"column:id;primaryKey"`
+	WorkspaceID string `json:"workspaceId" gorm:"column:workspace_id"`
+	// Key names a role the host built in (SeedRole); a role the company made has none.
+	Key         string    `json:"key,omitempty" gorm:"column:key"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Permissions []string  `json:"permissions" gorm:"-"`
@@ -480,6 +535,7 @@ func (Role) TableName() string { return "IdentityCustomRoles" }
 type roleRow struct {
 	ID          string    `gorm:"column:id;primaryKey"`
 	WorkspaceID string    `gorm:"column:workspace_id"`
+	Key         *string   `gorm:"column:key"`
 	Name        string    `gorm:"column:name"`
 	Description string    `gorm:"column:description"`
 	Permissions []byte    `gorm:"column:permissions"`
@@ -493,7 +549,11 @@ func (r roleRow) role() Role {
 	if perms == nil {
 		perms = []string{}
 	}
-	return Role{ID: r.ID, WorkspaceID: r.WorkspaceID, Name: r.Name, Description: r.Description, Permissions: perms, CreatedAt: r.CreatedAt, Holders: r.Holders}
+	key := ""
+	if r.Key != nil {
+		key = *r.Key
+	}
+	return Role{ID: r.ID, Key: key, WorkspaceID: r.WorkspaceID, Name: r.Name, Description: r.Description, Permissions: perms, CreatedAt: r.CreatedAt, Holders: r.Holders}
 }
 
 var (
@@ -626,15 +686,23 @@ func (s *Service) CreateRole(ctx context.Context, ws, name, description string, 
 	}
 	raw, _ := json.Marshal(perms)
 	row := roleRow{ID: uuid.NewString(), WorkspaceID: ws, Name: name, Description: description, Permissions: raw, CreatedAt: time.Now().UTC()}
-	if err := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityCustomRoles" (id, workspace_id, name, description, permissions, created_at) VALUES (?, ?, ?, ?, ?::jsonb, ?)`,
-		row.ID, ws, name, description, string(raw), row.CreatedAt).Error; err != nil {
-		if isDuplicate(err) {
-			return nil, ErrDuplicate
+	r := row.role()
+	err = s.write(ctx, ws, func(s *Service) (Change, error) {
+		if err := s.mayGrant(ctx, ws, perms, ""); err != nil {
+			return Change{}, err
 		}
+		if err := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityCustomRoles" (id, workspace_id, name, description, permissions, created_at) VALUES (?, ?, ?, ?, ?::jsonb, ?)`,
+			row.ID, ws, name, description, string(raw), row.CreatedAt).Error; err != nil {
+			if isDuplicate(err) {
+				return Change{}, ErrDuplicate
+			}
+			return Change{}, err
+		}
+		return Change{Action: "role.created", SubjectType: "role", SubjectID: r.ID, Detail: map[string]any{"name": r.Name, "permissions": r.Permissions}}, nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	r := row.role()
-	s.log(ctx, ws, "role.created", "role", r.ID, map[string]any{"name": r.Name, "permissions": r.Permissions})
 	return &r, nil
 }
 
@@ -653,7 +721,7 @@ func (s *Service) role(ctx context.Context, ws, id string) (*Role, error) {
 // ListRoles returns the workspace's custom roles with how many hold each.
 func (s *Service) ListRoles(ctx context.Context, ws string) ([]Role, error) {
 	var rows []roleRow
-	if err := s.DB.WithContext(ctx).Raw(`SELECT r.*, (SELECT count(*) FROM "IdentityRoleAssignments" a WHERE a.role_id = r.id) AS holders
+	if err := s.DB.WithContext(ctx).Raw(`SELECT r.*, (SELECT count(DISTINCT (a.subject_type, a.subject_id)) FROM "IdentityRoleAssignments" a WHERE a.role_id = r.id) AS holders
 		FROM "IdentityCustomRoles" r WHERE r.workspace_id = ? ORDER BY lower(r.name), r.id`, ws).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -666,53 +734,79 @@ func (s *Service) ListRoles(ctx context.Context, ws string) ([]Role, error) {
 
 // UpdateRole changes a role's name, description or permissions (nil leaves one alone).
 func (s *Service) UpdateRole(ctx context.Context, ws, id string, name, description *string, permissions *[]string) (*Role, error) {
-	r, err := s.role(ctx, ws, id)
+	var r *Role
+	err := s.write(ctx, ws, func(s *Service) (Change, error) {
+		var err error
+		if r, err = s.role(ctx, ws, id); err != nil {
+			return Change{}, err
+		}
+		if name != nil {
+			if r.Name, err = cleanName(*name); err != nil {
+				return Change{}, err
+			}
+		}
+		if description != nil {
+			if r.Description, err = cleanDesc(*description); err != nil {
+				return Change{}, err
+			}
+		}
+		if permissions != nil {
+			perms, err := s.cleanPerms(ctx, *permissions)
+			if err != nil {
+				return Change{}, err
+			}
+			had := map[string]bool{}
+			for _, p := range r.Permissions {
+				had[p] = true
+			}
+			added := []string{}
+			for _, p := range perms {
+				if !had[p] {
+					added = append(added, p)
+				}
+			}
+			if r.Key != "" && (len(added) > 0 || len(perms) != len(r.Permissions)) {
+				return Change{}, ErrSeeded
+			}
+			if err := s.mayGrant(ctx, ws, added, ""); err != nil {
+				return Change{}, err
+			}
+			r.Permissions = perms
+		}
+		raw, _ := json.Marshal(r.Permissions)
+		if err := s.DB.WithContext(ctx).Exec(`UPDATE "IdentityCustomRoles" SET name = ?, description = ?, permissions = ?::jsonb WHERE id = ? AND workspace_id = ?`,
+			r.Name, r.Description, string(raw), id, ws).Error; err != nil {
+			if isDuplicate(err) {
+				return Change{}, ErrDuplicate
+			}
+			return Change{}, err
+		}
+		return Change{Action: "role.updated", SubjectType: "role", SubjectID: id, Detail: map[string]any{"name": r.Name, "permissions": r.Permissions}}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if name != nil {
-		if r.Name, err = cleanName(*name); err != nil {
-			return nil, err
-		}
-	}
-	if description != nil {
-		if r.Description, err = cleanDesc(*description); err != nil {
-			return nil, err
-		}
-	}
-	if permissions != nil {
-		if r.Permissions, err = s.cleanPerms(ctx, *permissions); err != nil {
-			return nil, err
-		}
-	}
-	raw, _ := json.Marshal(r.Permissions)
-	if err := s.DB.WithContext(ctx).Exec(`UPDATE "IdentityCustomRoles" SET name = ?, description = ?, permissions = ?::jsonb WHERE id = ? AND workspace_id = ?`,
-		r.Name, r.Description, string(raw), id, ws).Error; err != nil {
-		if isDuplicate(err) {
-			return nil, ErrDuplicate
-		}
-		return nil, err
-	}
-	s.log(ctx, ws, "role.updated", "role", id, map[string]any{"name": r.Name, "permissions": r.Permissions})
 	return r, nil
 }
 
 // DeleteRole removes a role and takes it from everyone who held it.
 func (s *Service) DeleteRole(ctx context.Context, ws, id string) error {
-	r, err := s.role(ctx, ws, id)
-	if err != nil {
-		return err
-	}
-	if err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`DELETE FROM "IdentityRoleAssignments" WHERE role_id = ? AND workspace_id = ?`, id, ws).Error; err != nil {
-			return err
+	return s.write(ctx, ws, func(s *Service) (Change, error) {
+		r, err := s.role(ctx, ws, id)
+		if err != nil {
+			return Change{}, err
 		}
-		return tx.Exec(`DELETE FROM "IdentityCustomRoles" WHERE id = ? AND workspace_id = ?`, id, ws).Error
-	}); err != nil {
-		return err
-	}
-	s.log(ctx, ws, "role.deleted", "role", id, map[string]any{"name": r.Name})
-	return nil
+		if r.Key != "" {
+			return Change{}, ErrSeeded
+		}
+		if err := s.DB.WithContext(ctx).Exec(`DELETE FROM "IdentityRoleAssignments" WHERE role_id = ? AND workspace_id = ?`, id, ws).Error; err != nil {
+			return Change{}, err
+		}
+		if err := s.DB.WithContext(ctx).Exec(`DELETE FROM "IdentityCustomRoles" WHERE id = ? AND workspace_id = ?`, id, ws).Error; err != nil {
+			return Change{}, err
+		}
+		return Change{Action: "role.deleted", SubjectType: "role", SubjectID: id, Detail: map[string]any{"name": r.Name}}, nil
+	})
 }
 
 // Assignment is who holds a role.
@@ -720,37 +814,61 @@ type Assignment struct {
 	SubjectType string `json:"subjectType" gorm:"column:subject_type"`
 	SubjectID   string `json:"subjectId" gorm:"column:subject_id"`
 	Name        string `json:"name"`
+	// UnitID is the unit the role is held over, with everything beneath it; empty is the whole workspace.
+	UnitID   string `json:"unitId,omitempty" gorm:"column:unit_id"`
+	UnitName string `json:"unitName,omitempty" gorm:"column:unit_name"`
 }
 
-// Assign gives a role to a person or a team of the workspace.
+// Assign gives a role to a person or a team of the workspace, over the whole workspace.
 func (s *Service) Assign(ctx context.Context, ws, roleID, subjectType, subjectID string) error {
-	role, err := s.role(ctx, ws, roleID)
-	if err != nil {
+	return s.AssignIn(ctx, ws, roleID, subjectType, subjectID, "")
+}
+
+// AssignIn is Assign over one unit and everything beneath it; an empty unitID is the whole workspace.
+func (s *Service) AssignIn(ctx context.Context, ws, roleID, subjectType, subjectID, unitID string) error {
+	var role *Role
+	given := false
+	err := s.write(ctx, ws, func(s *Service) (Change, error) {
+		var err error
+		if role, err = s.role(ctx, ws, roleID); err != nil {
+			return Change{}, err
+		}
+		switch subjectType {
+		case SubjectUser:
+			if ok, err := s.IsMember(ctx, ws, subjectID); err != nil {
+				return Change{}, err
+			} else if !ok {
+				return Change{}, ErrNotMember
+			}
+		case SubjectTeam:
+			if _, err := s.team(ctx, ws, subjectID); err != nil {
+				return Change{}, err
+			}
+		default:
+			return Change{}, fmt.Errorf("%w: subjectType must be user or team", ErrInvalid)
+		}
+		detail := map[string]any{"name": role.Name, "subjectType": subjectType, "subjectId": subjectID}
+		if unitID != "" {
+			unit, err := s.team(ctx, ws, unitID)
+			if err != nil {
+				return Change{}, err
+			}
+			detail["unitId"], detail["unit"] = unitID, unit.Name
+		}
+		if err := s.mayGrant(ctx, ws, role.Permissions, unitID); err != nil {
+			return Change{}, err
+		}
+		res := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityRoleAssignments" (role_id, subject_type, subject_id, workspace_id, scope_unit_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			roleID, subjectType, subjectID, ws, unitID)
+		if res.Error != nil || res.RowsAffected == 0 { // already held
+			return Change{}, res.Error
+		}
+		given = true
+		return Change{Action: "role.assigned", SubjectType: "role", SubjectID: roleID, Detail: detail}, nil
+	})
+	if err != nil || !given {
 		return err
 	}
-	switch subjectType {
-	case SubjectUser:
-		if ok, err := s.IsMember(ctx, ws, subjectID); err != nil {
-			return err
-		} else if !ok {
-			return ErrNotMember
-		}
-	case SubjectTeam:
-		if _, err := s.team(ctx, ws, subjectID); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("%w: subjectType must be user or team", ErrInvalid)
-	}
-	res := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityRoleAssignments" (role_id, subject_type, subject_id, workspace_id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-		roleID, subjectType, subjectID, ws)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil // already held
-	}
-	s.log(ctx, ws, "role.assigned", "role", roleID, map[string]any{"name": role.Name, "subjectType": subjectType, "subjectId": subjectID})
 	// Tell everyone who now holds the role through this: the person, or the team's people and those of the teams beneath it.
 	for _, u := range s.recipients(ctx, ws, subjectType, subjectID) {
 		s.tell(ctx, ws, u, "You were given the role "+role.Name, "A workspace admin gave you the "+role.Name+" role. What it allows is now part of your access.")
@@ -789,21 +907,30 @@ func (s *Service) recipients(ctx context.Context, ws, subjectType, subjectID str
 	return users
 }
 
-// Unassign takes a role from a person or team; not holding it is not an error.
+// Unassign takes a role held over the whole workspace from a person or team; not holding it is not
+// an error.
 func (s *Service) Unassign(ctx context.Context, ws, roleID, subjectType, subjectID string) error {
-	role, err := s.role(ctx, ws, roleID)
-	if err != nil {
-		return err
-	}
-	res := s.DB.WithContext(ctx).Exec(`DELETE FROM "IdentityRoleAssignments" WHERE role_id = ? AND subject_type = ? AND subject_id = ? AND workspace_id = ?`,
-		roleID, subjectType, subjectID, ws)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected > 0 {
-		s.log(ctx, ws, "role.unassigned", "role", roleID, map[string]any{"name": role.Name, "subjectType": subjectType, "subjectId": subjectID})
-	}
-	return nil
+	return s.UnassignIn(ctx, ws, roleID, subjectType, subjectID, "")
+}
+
+// UnassignIn is Unassign for a role held over unitID.
+func (s *Service) UnassignIn(ctx context.Context, ws, roleID, subjectType, subjectID, unitID string) error {
+	return s.write(ctx, ws, func(s *Service) (Change, error) {
+		role, err := s.role(ctx, ws, roleID)
+		if err != nil {
+			return Change{}, err
+		}
+		res := s.DB.WithContext(ctx).Exec(`DELETE FROM "IdentityRoleAssignments" WHERE role_id = ? AND subject_type = ? AND subject_id = ? AND workspace_id = ? AND scope_unit_id = ?`,
+			roleID, subjectType, subjectID, ws, unitID)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return Change{}, res.Error
+		}
+		detail := map[string]any{"name": role.Name, "subjectType": subjectType, "subjectId": subjectID}
+		if unitID != "" {
+			detail["unitId"] = unitID
+		}
+		return Change{Action: "role.unassigned", SubjectType: "role", SubjectID: roleID, Detail: detail}, nil
+	})
 }
 
 // Assignments lists who holds a role, with names.
@@ -813,11 +940,12 @@ func (s *Service) Assignments(ctx context.Context, ws, roleID string) ([]Assignm
 	}
 	out := []Assignment{}
 	err := s.DB.WithContext(ctx).Raw(`
-		SELECT a.subject_type, a.subject_id, COALESCE(u.name, t.name, '') AS name
+		SELECT a.subject_type, a.subject_id, COALESCE(u.name, t.name, '') AS name, a.scope_unit_id AS unit_id, COALESCE(w.name, '') AS unit_name
 		FROM "IdentityRoleAssignments" a
 		LEFT JOIN "IdentityUsers" u ON a.subject_type = 'user' AND u.id = a.subject_id
 		LEFT JOIN "IdentityTeams" t ON a.subject_type = 'team' AND t.id = a.subject_id
-		WHERE a.role_id = ? AND a.workspace_id = ? ORDER BY a.subject_type, lower(COALESCE(u.name, t.name, '')), a.subject_id`, roleID, ws).Scan(&out).Error
+		LEFT JOIN "IdentityTeams" w ON a.scope_unit_id <> '' AND w.id = a.scope_unit_id
+		WHERE a.role_id = ? AND a.workspace_id = ? ORDER BY a.subject_type, lower(COALESCE(u.name, t.name, '')), a.subject_id, a.scope_unit_id`, roleID, ws).Scan(&out).Error
 	return out, err
 }
 
@@ -835,7 +963,8 @@ type Granted struct {
 }
 
 // For resolves a person's custom roles and teams in the workspace. A person who
-// holds no seat in it gets nothing, whatever rows exist.
+// holds no seat in it gets nothing, whatever rows exist. Roles held over one unit are not here: see
+// UnitGrants.
 func (s *Service) For(ctx context.Context, ws, userID string) (Granted, error) {
 	g := Granted{Permissions: []string{}, Roles: []string{}, RoleIDs: []string{}, Teams: []string{}, OrgUnits: []string{}}
 	if ws == "" || userID == "" {
@@ -851,25 +980,14 @@ func (s *Service) For(ctx context.Context, ws, userID string) (Granted, error) {
 	g.Teams = teams
 	// A role held by a team reaches its members and the teams beneath it, so
 	// collect each of the person's teams and every team above them.
-	subject := map[string]bool{}
-	for _, t := range teams {
-		anc, err := s.ancestors(ctx, ws, t)
-		if err != nil {
-			return g, err
-		}
-		for a := range anc {
-			subject[a] = true
-		}
+	ids, err := s.subjects(ctx, ws, teams)
+	if err != nil {
+		return g, err
 	}
-	ids := make([]string, 0, len(subject))
-	for id := range subject {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
 	g.OrgUnits = ids
 	var rows []roleRow
 	q := s.DB.WithContext(ctx).Table(`"IdentityCustomRoles" r`).Select("r.*").
-		Joins(`JOIN "IdentityRoleAssignments" a ON a.role_id = r.id AND a.workspace_id = r.workspace_id`).
+		Joins(`JOIN "IdentityRoleAssignments" a ON a.role_id = r.id AND a.workspace_id = r.workspace_id AND a.scope_unit_id = ''`).
 		Where("r.workspace_id = ?", ws)
 	if len(ids) > 0 {
 		q = q.Where("(a.subject_type = 'user' AND a.subject_id = ?) OR (a.subject_type = 'team' AND a.subject_id IN ?)", userID, ids)

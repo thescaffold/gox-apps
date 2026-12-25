@@ -21,7 +21,8 @@ func fail(err error) types.Output {
 	switch {
 	case errors.Is(err, orgsvc.ErrNotFound):
 		return response.NotFound(title, "not found")
-	case errors.Is(err, orgsvc.ErrDuplicate), errors.Is(err, orgsvc.ErrHasChild), errors.Is(err, orgsvc.ErrCycle):
+	case errors.Is(err, orgsvc.ErrDuplicate), errors.Is(err, orgsvc.ErrHasChild), errors.Is(err, orgsvc.ErrCycle),
+		errors.Is(err, orgsvc.ErrInUse), errors.Is(err, orgsvc.ErrSeeded):
 		return response.Conflict(title, err.Error())
 	case errors.Is(err, orgsvc.ErrInvalid), errors.Is(err, orgsvc.ErrNotMember), errors.Is(err, orgsvc.ErrPermission):
 		return response.BadRequest(title, err.Error())
@@ -162,6 +163,30 @@ func (c *OrgController) UpdateTeam(dto *TeamUpdateReq) types.Output {
 	return response.Success(t, title, "updated", nil)
 }
 
+func (c *OrgController) SetTeamKind(dto *KindReq) types.Output {
+	ws, bad := c.admin(dto.Ctx, orgsvc.ManageMembers)
+	if bad != nil {
+		return bad
+	}
+	if err := c.svc.Org().SetKind(ctxOf(dto.Ctx), ws, dto.Id, dto.Kind); err != nil {
+		return fail(err)
+	}
+	return response.Success(map[string]any{"id": dto.Id, "kind": dto.Kind}, title, "updated", nil)
+}
+
+// PreviewMove answers who would gain and lose access if the team moved; nothing changes.
+func (c *OrgController) PreviewMove(dto *MoveReq) types.Output {
+	ws, bad := c.admin(dto.Ctx, orgsvc.ManageMembers)
+	if bad != nil {
+		return bad
+	}
+	out, err := c.svc.Org().PreviewMove(ctxOf(dto.Ctx), ws, dto.Id, dto.ParentID)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(out, title, "preview", nil)
+}
+
 func (c *OrgController) DeleteTeam(dto *IDReq) types.Output {
 	ws, bad := c.admin(dto.Ctx, orgsvc.ManageMembers)
 	if bad != nil {
@@ -273,10 +298,10 @@ func (c *OrgController) Assign(dto *AssignReq) types.Output {
 	if bad != nil {
 		return bad
 	}
-	if err := c.svc.Org().Assign(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID); err != nil {
+	if err := c.svc.Org().AssignIn(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID, dto.UnitID); err != nil {
 		return fail(err)
 	}
-	return response.Success(map[string]any{"roleId": dto.Id, "subjectType": dto.SubjectType, "subjectId": dto.SubjectID}, title, "assigned", nil)
+	return response.Success(map[string]any{"roleId": dto.Id, "subjectType": dto.SubjectType, "subjectId": dto.SubjectID, "unitId": dto.UnitID}, title, "assigned", nil)
 }
 
 func (c *OrgController) Unassign(dto *UnassignReq) types.Output {
@@ -284,7 +309,7 @@ func (c *OrgController) Unassign(dto *UnassignReq) types.Output {
 	if bad != nil {
 		return bad
 	}
-	if err := c.svc.Org().Unassign(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID); err != nil {
+	if err := c.svc.Org().UnassignIn(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID, dto.UnitID); err != nil {
 		return fail(err)
 	}
 	return response.Success(map[string]any{"roleId": dto.Id, "removed": true}, title, "removed", nil)

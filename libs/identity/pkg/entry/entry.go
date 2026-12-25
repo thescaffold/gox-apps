@@ -69,6 +69,11 @@ type Rules struct {
 	// same answers, and no message. A number has one budget of codes and tries,
 	// whatever app is named.
 	ProvenPhones bool
+	// SecondFactor: a workspace whose two-factor requirement (pkg/mfa) covers a
+	// person opens only to a session that has passed a second factor, however it
+	// was made. Someone who has none yet is told to set one up (ReasonSetup),
+	// and may: setting it up counts as having passed it.
+	SecondFactor bool
 }
 
 var (

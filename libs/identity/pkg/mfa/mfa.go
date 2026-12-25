@@ -83,6 +83,7 @@ func (RecoveryCode) TableName() string { return "IdentityMfaRecoveryCodes" }
 type Policy struct {
 	WorkspaceID string    `gorm:"column:workspace_id;primaryKey"`
 	Require     bool      `gorm:"column:require"`
+	Scope       string    `gorm:"column:scope"` // whom it covers: ScopeAll or ScopeAdmins
 	UpdatedBy   string    `gorm:"column:updated_by"`
 	UpdatedAt   time.Time `gorm:"column:updated_at"`
 }
@@ -145,7 +146,7 @@ func (s *Service) Status(ctx context.Context, userID string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	st := Status{Keys: []KeyView{}, KeysAvailable: s.Keys != nil, Methods: []string{}}
+	st := Status{Keys: []KeyView{}, KeysAvailable: s.keys() != nil, Methods: []string{}}
 	for _, f := range fs {
 		switch f.Kind {
 		case KindTOTP:
@@ -168,7 +169,7 @@ func (s *Service) Status(ctx context.Context, userID string) (Status, error) {
 	if st.TOTP {
 		st.Methods = append(st.Methods, MethodTOTP)
 	}
-	if len(st.Keys) > 0 && s.Keys != nil {
+	if len(st.Keys) > 0 && s.keys() != nil {
 		st.Methods = append(st.Methods, MethodWebAuthn)
 	}
 	if st.Enabled && left > 0 {
@@ -199,41 +200,28 @@ func (s *Service) EnrolledAmong(ctx context.Context, userIDs []string) (map[stri
 	return out, err
 }
 
-// Required reports whether the workspace requires 2FA of its members.
+// Required reports whether the workspace requires 2FA of its members, all or some (RequiredOf).
 func (s *Service) Required(ctx context.Context, workspaceID string) (bool, error) {
-	if workspaceID == "" {
-		return false, nil
-	}
-	var ps []Policy
-	err := s.DB.WithContext(ctx).Where(`"workspace_id" = ?`, workspaceID).Limit(1).Find(&ps).Error
-	return len(ps) == 1 && ps[0].Require, err
+	p, err := s.Requirement(ctx, workspaceID)
+	return p.Require, err
 }
 
-// SetRequired turns the workspace's requirement on or off. Whoever turns it on
-// must be enrolled themselves (callers check that they may manage the
-// workspace).
+// SetRequired turns a requirement of every member on or off (SetRequirement).
 func (s *Service) SetRequired(ctx context.Context, workspaceID, by string, require bool) error {
-	if require {
-		ok, err := s.Enrolled(ctx, by)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return ErrEnrollFirst
-		}
-	}
-	return s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityMfaPolicies" ("workspace_id","require","updated_by","updated_at")
-		VALUES (?,?,?,?) ON CONFLICT ("workspace_id") DO UPDATE SET "require" = EXCLUDED."require",
-		"updated_by" = EXCLUDED."updated_by", "updated_at" = EXCLUDED."updated_at"`,
-		workspaceID, require, by, s.now()).Error
+	return s.SetRequirement(ctx, workspaceID, by, require, ScopeAll)
 }
 
 // Gate refuses (ErrEnrollmentRequired) a person who has not set up 2FA in a
 // workspace that requires it. Hosts call it on their own routes.
 func (s *Service) Gate(ctx context.Context, userID, workspaceID string) error {
-	req, err := s.Required(ctx, workspaceID)
-	if err != nil || !req {
+	p, err := s.Requirement(ctx, workspaceID)
+	if err != nil || !p.Require {
 		return err
+	}
+	if p.Scope == ScopeAdmins {
+		if covered, err := s.RequiredOf(ctx, workspaceID, userID); err != nil || !covered {
+			return err
+		}
 	}
 	ok, err := s.Enrolled(ctx, userID)
 	if err != nil {
@@ -246,12 +234,12 @@ func (s *Service) Gate(ctx context.Context, userID, workspaceID string) error {
 }
 
 // requiredSomewhere reports whether any workspace the person belongs to
-// requires 2FA.
+// requires 2FA of them.
 func (s *Service) requiredSomewhere(ctx context.Context, userID string) (bool, error) {
 	var n int64
 	err := s.DB.WithContext(ctx).Raw(`SELECT COUNT(*) FROM "IdentityMfaPolicies" p
 		JOIN "IdentityUserClientWorkspaces" u ON u."workspace_id" = p."workspace_id"
-		WHERE p."require" AND u."user_id" = ? AND u."deleted_at" IS NULL`, userID).Scan(&n).Error
+		WHERE p."require" AND u."user_id" = ? AND u."deleted_at" IS NULL AND `+covers, userID).Scan(&n).Error
 	return n > 0, err
 }
 

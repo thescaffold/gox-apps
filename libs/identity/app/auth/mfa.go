@@ -80,6 +80,8 @@ type MfaKeyConfirmDto struct {
 type MfaPolicyDto struct {
 	Ctx     ntxctx.NTXContext `context:"ntx"`
 	Require bool              `json:"require"`
+	// Scope is whom it covers: "all" (the default) or "admins", the owners and admins.
+	Scope string `json:"scope"`
 }
 
 func (c *AuthController) bootMfa() {
@@ -344,8 +346,17 @@ func (c *AuthController) MfaTotpConfirm(dto *MfaTotpConfirmDto) types.Output {
 	if err != nil {
 		return mfaError(title, err)
 	}
+	c.passedHere(dto.Ctx, mfa.MethodTOTP)
 	c.emitAdded(dto.Ctx, codes != nil, mfa.KindTOTP, "Authenticator app")
 	return c.mfaAnswer(dto.Ctx, codes, nil, "authenticator app enabled")
+}
+
+// passedHere: under the host's rules (pkg/entry), confirming a factor is this session's second
+// step, so a workspace that asks for one opens at once.
+func (c *AuthController) passedHere(ctx ntxctx.NTXContext, method string) {
+	if r := entry.Current(); r != nil && r.SecondFactor {
+		_ = c.auth.MarkSession(sessionOf(ctx), method, c.mfa.Clock())
+	}
 }
 
 func (c *AuthController) mfaAnswer(ctx ntxctx.NTXContext, codes []string, extra map[string]any, msg string) types.Output {
@@ -399,6 +410,7 @@ func (c *AuthController) MfaKeyConfirm(dto *MfaKeyConfirmDto) types.Output {
 	if err != nil {
 		return mfaError(c.mfaTitle(dto.Ctx.Preference), err)
 	}
+	c.passedHere(dto.Ctx, mfa.MethodWebAuthn)
 	c.emitAdded(dto.Ctx, codes != nil, mfa.KindWebAuthn, key.Name)
 	return c.mfaAnswer(dto.Ctx, codes, map[string]any{"key": key}, "security key added")
 }
@@ -441,7 +453,7 @@ func (c *AuthController) MfaRecovery(dto *MfaProofDto) types.Output {
 
 // policyView is the workspace's requirement and who has not set up 2FA yet.
 func (c *AuthController) policyView(ctx context.Context, ws, caller string) (map[string]any, error) {
-	req, err := c.mfa.Required(ctx, ws)
+	p, err := c.mfa.Requirement(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -459,11 +471,14 @@ func (c *AuthController) policyView(ctx context.Context, ws, caller string) (map
 	}
 	missing := []map[string]any{}
 	for _, m := range members {
+		if p.Scope == mfa.ScopeAdmins && m.Role != "owner" && m.Role != "admin" {
+			continue // not covered
+		}
 		if !on[m.UserID] {
 			missing = append(missing, map[string]any{"userId": m.UserID, "name": m.Name, "email": m.Email})
 		}
 	}
-	return map[string]any{"require": req, "missing": missing, "members": len(members), "youEnrolled": on[caller]}, nil
+	return map[string]any{"require": p.Require, "scope": p.Scope, "missing": missing, "members": len(members), "youEnrolled": on[caller]}, nil
 }
 
 func (c *AuthController) policyAdmin(ctx ntxctx.NTXContext) (types.Output, bool) {
@@ -503,10 +518,13 @@ func (c *AuthController) MfaSetPolicy(dto *MfaPolicyDto) types.Output {
 	}
 	title := c.mfaTitle(dto.Ctx.Preference)
 	ctx := context.Background()
-	if err := c.mfa.SetRequired(ctx, dto.Ctx.WorkspaceID, dto.Ctx.UserID, dto.Require); err != nil {
+	if err := c.mfa.SetRequirement(ctx, dto.Ctx.WorkspaceID, dto.Ctx.UserID, dto.Require, dto.Scope); err != nil {
+		if errors.Is(err, mfa.ErrScope) {
+			return response.ErrorCode(title, err.Error(), 400, "invalid")
+		}
 		return mfaError(title, err)
 	}
-	mfa.Emit(ctx, mfa.Event{Action: "mfa.policy.change", UserID: dto.Ctx.UserID, WorkspaceID: dto.Ctx.WorkspaceID, Detail: map[string]any{"require": dto.Require}})
+	mfa.Emit(ctx, mfa.Event{Action: "mfa.policy.change", UserID: dto.Ctx.UserID, WorkspaceID: dto.Ctx.WorkspaceID, Detail: map[string]any{"require": dto.Require, "scope": dto.Scope}})
 	v, err := c.policyView(ctx, dto.Ctx.WorkspaceID, dto.Ctx.UserID)
 	if err != nil {
 		return mfaError(title, err)

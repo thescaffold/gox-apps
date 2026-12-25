@@ -265,7 +265,7 @@ func (c *InvitationController) Look(dto *TokenReq) types.Output {
 	}
 	out := map[string]any{"invitation": p, "signUp": invitation.SignUpAllowed() && p.HasAccount != nil && !*p.HasAccount}
 	if m := mfa.Default(); m != nil {
-		req, _ := m.Required(context.Background(), p.WorkspaceID)
+		req, _ := m.RequiredSeat(context.Background(), p.WorkspaceID, p.Role)
 		out["mfaRequired"] = req
 	}
 	return response.Success(out, title, "invitation", nil)

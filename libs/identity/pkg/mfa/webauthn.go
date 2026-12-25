@@ -16,7 +16,45 @@ import (
 )
 
 // Keys is the WebAuthn relying party (security keys).
-type Keys struct{ wa *webauthn.WebAuthn }
+type Keys struct {
+	wa    *webauthn.WebAuthn
+	conf  webauthn.Config
+	allow func(origin string) bool
+}
+
+// at is the relying party for an answer made at origin: a host that serves
+// many addresses under one domain allows them by rule, not by list.
+func (k *Keys) at(origin string) *webauthn.WebAuthn {
+	if k.allow == nil || !k.allow(origin) {
+		return k.wa
+	}
+	c := k.conf
+	c.RPOrigins = []string{origin}
+	wa, err := webauthn.New(&c)
+	if err != nil {
+		return k.wa
+	}
+	return wa
+}
+
+var hostKeys *Keys
+
+// SetKeys makes k the relying party of every Service, in place of the one the
+// environment names (KeysFromEnv); nil returns to that.
+func SetKeys(k *Keys) {
+	mu.Lock()
+	hostKeys = k
+	mu.Unlock()
+}
+
+func (s *Service) keys() *Keys {
+	mu.RLock()
+	defer mu.RUnlock()
+	if hostKeys != nil {
+		return hostKeys
+	}
+	return s.Keys
+}
 
 // KeysConfig names the relying party: the domain keys are bound to (RPID)
 // and the origins a browser may use them from.
@@ -24,15 +62,19 @@ type KeysConfig struct {
 	RPID        string
 	DisplayName string
 	Origins     []string
+	// AllowOrigin allows an origin that Origins does not list: any tenant's
+	// subdomain of RPID, say. Allow only addresses the host itself serves.
+	AllowOrigin func(origin string) bool
 }
 
 // NewKeys builds the relying party.
 func NewKeys(c KeysConfig) (*Keys, error) {
-	wa, err := webauthn.New(&webauthn.Config{RPID: c.RPID, RPDisplayName: c.DisplayName, RPOrigins: c.Origins})
+	conf := webauthn.Config{RPID: c.RPID, RPDisplayName: c.DisplayName, RPOrigins: c.Origins}
+	wa, err := webauthn.New(&conf)
 	if err != nil {
 		return nil, err
 	}
-	return &Keys{wa: wa}, nil
+	return &Keys{wa: wa, conf: webauthn.Config{RPID: c.RPID, RPDisplayName: c.DisplayName}, allow: c.AllowOrigin}, nil
 }
 
 // KeysFromEnv reads WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS (comma-separated),
@@ -115,7 +157,7 @@ func (s *Service) keyUser(ctx context.Context, userID, name, display string) (ke
 // browser's navigator.credentials.create and the token FinishKey needs.
 // Keys the person already has are excluded.
 func (s *Service) BeginKey(ctx context.Context, userID, name, display string) (json.RawMessage, string, error) {
-	if s.Keys == nil {
+	if s.keys() == nil {
 		return nil, "", ErrKeysUnavailable
 	}
 	u, _, err := s.keyUser(ctx, userID, name, display)
@@ -126,7 +168,7 @@ func (s *Service) BeginKey(ctx context.Context, userID, name, display string) (j
 	for _, c := range u.creds {
 		exclude = append(exclude, c.Descriptor())
 	}
-	creation, session, err := s.Keys.wa.BeginRegistration(u,
+	creation, session, err := s.keys().wa.BeginRegistration(u,
 		webauthn.WithExclusions(exclude),
 		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
 			ResidentKey:      protocol.ResidentKeyRequirementDiscouraged,
@@ -150,7 +192,7 @@ func (s *Service) BeginKey(ctx context.Context, userID, name, display string) (j
 // FinishKey checks the browser's attestation and stores the key under
 // keyName. On a first factor it returns the person's new recovery codes.
 func (s *Service) FinishKey(ctx context.Context, userID, token, keyName string, attestation []byte) (KeyView, []string, error) {
-	if s.Keys == nil {
+	if s.keys() == nil {
 		return KeyView{}, nil, ErrKeysUnavailable
 	}
 	c, err := s.take(ctx, token, PurposeRegister)
@@ -172,7 +214,7 @@ func (s *Service) FinishKey(ctx context.Context, userID, token, keyName string, 
 	if err != nil {
 		return KeyView{}, nil, err
 	}
-	cred, err := s.Keys.wa.CreateCredential(u, session, parsed)
+	cred, err := s.keys().at(parsed.Response.CollectedClientData.Origin).CreateCredential(u, session, parsed)
 	if err != nil {
 		return KeyView{}, nil, errors.New("the security key could not be verified; try again")
 	}
@@ -210,7 +252,7 @@ func (s *Service) FinishKey(ctx context.Context, userID, token, keyName string, 
 // KeyOptions returns the options for navigator.credentials.get for a sign-in
 // or re-verification in progress (any of the person's keys will do).
 func (s *Service) KeyOptions(ctx context.Context, token string) (json.RawMessage, error) {
-	if s.Keys == nil {
+	if s.keys() == nil {
 		return nil, ErrKeysUnavailable
 	}
 	var c Challenge
@@ -225,7 +267,7 @@ func (s *Service) KeyOptions(ctx context.Context, token string) (json.RawMessage
 	if len(u.creds) == 0 {
 		return nil, ErrNotEnrolled
 	}
-	assertion, session, err := s.Keys.wa.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationDiscouraged))
+	assertion, session, err := s.keys().wa.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationDiscouraged))
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +285,7 @@ func (s *Service) KeyOptions(ctx context.Context, token string) (json.RawMessage
 // and records the key's signature counter. A counter that went backwards
 // (a cloned key) is refused.
 func (s *Service) useKey(ctx context.Context, c Challenge, assertion []byte) (bool, error) {
-	if s.Keys == nil {
+	if s.keys() == nil {
 		return false, ErrKeysUnavailable
 	}
 	var session webauthn.SessionData
@@ -258,7 +300,7 @@ func (s *Service) useKey(ctx context.Context, c Challenge, assertion []byte) (bo
 	if err != nil {
 		return false, err
 	}
-	cred, err := s.Keys.wa.ValidateLogin(u, session, parsed)
+	cred, err := s.keys().at(parsed.Response.CollectedClientData.Origin).ValidateLogin(u, session, parsed)
 	if err != nil || cred == nil || cred.Authenticator.CloneWarning {
 		return false, nil
 	}

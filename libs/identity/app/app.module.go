@@ -106,6 +106,7 @@ var Migrations = []sql.Migration{
 	// Which workspace a session is for (pkg/entry).
 	&migrations.SessionEntry{},
 	&migrations.CreateIdentityPhones{},
+	&migrations.MfaPolicyScope{},
 }
 
 type AppModule struct{}

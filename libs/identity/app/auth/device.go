@@ -236,7 +236,7 @@ func (c *AuthController) sessionUser(u *identityuser.User, clientID, sid string,
 			"id": w.Id, "userId": u.Id, "clientId": clientID, "workspaceId": w.Id, "type": kind, "workspace": ws,
 		}
 		if c.mfa != nil {
-			req, _ := c.mfa.Required(context.Background(), w.Id)
+			req, _ := c.mfa.RequiredSeat(context.Background(), w.Id, kind)
 			link["mfaRequired"] = req
 		}
 		links = append(links, link)

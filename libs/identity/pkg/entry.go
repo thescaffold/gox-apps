@@ -2,9 +2,11 @@ package pkg
 
 import (
 	"context"
+	"errors"
 
 	"github.com/thescaffold/gox-apps/libs/identity/app/user"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
 )
 
@@ -41,6 +43,23 @@ func (s *AuthService) MayOpen(ctx context.Context, u *user.User, workspaceID, si
 		if must {
 			return refuse(entry.ReasonSSO)
 		}
+	}
+	if row.Amr == "" && entry.Current().SecondFactor {
+		if s.db == nil || s.db.DB == nil {
+			return errors.New("identity: the second-factor requirement could not be read")
+		}
+		m := &mfa.Service{DB: s.db.DB}
+		if must, err := m.RequiredOf(ctx, workspaceID, u.Id); err != nil || !must {
+			return err
+		}
+		on, err := m.Enrolled(ctx, u.Id)
+		if err != nil {
+			return err
+		}
+		if !on {
+			return refuse(entry.ReasonSetup)
+		}
+		return refuse(entry.ReasonSecond)
 	}
 	return nil
 }

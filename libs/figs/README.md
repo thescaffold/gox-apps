@@ -25,6 +25,7 @@ Go/Goose microservice for file conversion, mapping, validation, and storage.
 | `pkg/mapper` | Data (JSON transform), HTML (template render) |
 | `pkg/store` | Local (filesystem), Object (S3-compatible via AWS SDK v2) |
 | `pkg/validator` | JSON Schema (gojsonschema), YAML Schema (gojsonschema + yaml.v3) |
+| `pkg/table` | Reads uploaded CSV (UTF-8, UTF-16, Windows-1252; comma, semicolon, tab, bar) and Excel files as text, within limits and safe on hostile files; writes CSV that no spreadsheet runs as a formula |
 
 ## Environment Variables
 

@@ -279,6 +279,57 @@ func (s *Service) Invite(ctx context.Context, ws, clientID, actorID string, emai
 	return sent, members, nil
 }
 
+// ErrHasOwner: InviteFirstOwner is only for a workspace nobody owns yet.
+var ErrHasOwner = errors.New("this workspace already has an owner")
+
+// InviteFirstOwner invites email to own ws, a workspace that has no owner yet, on the host's own
+// authority (account.CreateWorkspaceWithoutOwner makes one). by names who set the workspace up, for
+// the record: they need no seat in it and get none. An open owner invitation is replaced. Once the
+// workspace has an owner it answers ErrHasOwner, and owners invite with Invite.
+func (s *Service) InviteFirstOwner(ctx context.Context, ws, clientID, by, email string) (Sent, error) {
+	list, err := normalizeEmails([]string{email})
+	if err != nil {
+		return Sent{}, err
+	}
+	if len(list) != 1 {
+		return Sent{}, ErrInvalid
+	}
+	tok, h, err := newToken()
+	if err != nil {
+		return Sent{}, err
+	}
+	now := s.now()
+	inv := Invitation{ID: uuid.NewString(), WorkspaceID: ws, ClientID: clientID, Kind: KindEmail, Email: list[0], Seat: "owner",
+		TokenHash: h, InvitedBy: by, CreatedAt: now, ExpiresAt: now.Add(TTL)}
+	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The workspace row is locked, so two calls at once leave one open invitation.
+		var id string
+		if err := tx.Raw(`SELECT "id" FROM "IdentityWorkspaces" WHERE "id" = ? AND "deleted_at" IS NULL FOR UPDATE`, ws).Scan(&id).Error; err != nil {
+			return err
+		}
+		if id == "" {
+			return ErrNotFound
+		}
+		var n int64
+		if err := tx.Table(`"IdentityUserClientWorkspaces"`).Where(`"workspace_id" = ? AND "deleted_at" IS NULL AND lower("status") = 'owner'`, ws).Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrHasOwner
+		}
+		if err := tx.Model(&Invitation{}).Where(`"workspace_id" = ? AND "kind" = ? AND lower("seat") = 'owner' AND "accepted_at" IS NULL AND "revoked_at" IS NULL`, ws, KindEmail).
+			Update("revoked_at", now).Error; err != nil {
+			return err
+		}
+		return tx.Create(&inv).Error
+	})
+	if err != nil {
+		return Sent{}, err
+	}
+	emit(ctx, Event{Action: "invitation.send", WorkspaceID: ws, ActorID: by, Invitation: inv})
+	return Sent{Invitation: inv, Token: tok}, nil
+}
+
 // Link makes the workspace's shareable link for seat, replacing any earlier one.
 func (s *Service) Link(ctx context.Context, ws, clientID, actorID, seat string) (Sent, error) {
 	seat = strings.ToLower(strings.TrimSpace(seat))

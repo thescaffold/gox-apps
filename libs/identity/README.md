@@ -146,6 +146,10 @@ A self-hosted stand-in for a captcha. `POST /pow/challenge` (open) answers `{cha
 
 With `IDENTITY_POW_REQUIRED=true`, `POST /initiate` (sign-up) and `POST /otp` (a passwordless code) need `powChallenge` and `powSolution` in the body: **400** `proof_of_work_required` without them, `proof_of_work` when they don't hold or were used already (`IdentityPowSpent` remembers each one until it expires). `pow.Solve` finds a solution in Go (tests, native clients). Without the setting nothing is asked.
 
+## Workspaces made by operators (`IDENTITY_SELF_SERVICE_WORKSPACES`)
+
+By default everyone who signs up gets a workspace and can make more. With `IDENTITY_SELF_SERVICE_WORKSPACES=false` nobody does: sign-up makes only the account, `POST /my/workspaces` answers **403** `self_service_off`, `POST /workspace` is refused, and owners can't change their workspace's handle. The host makes workspaces itself: `account.CreateWorkspaceWithoutOwner` (safe to repeat with the same id), then `invitation.InviteFirstOwner`, which works only until the workspace has an owner. `org.AssignHandle` changes a handle on the host's authority.
+
 ## Legal acceptances (`pkg/legal`, `IDENTITY_LEGAL_REQUIRED`)
 
 `IdentityLegalAcceptances` records who accepted which document and version, when, by whom and where (`sign_up`, `sign_in`, or a host's own context). The catalog is the Terms of Service and Privacy Policy (accepted by a person) and the Acceptable Use Policy and Data Processing Addendum (accepted for a workspace); `legal.SetCatalog` replaces it with a host's own. A document's version is `IDENTITY_LEGAL_<ID>_VERSION` (use dates, which order as strings); `IDENTITY_LEGAL_<ID>_MATERIAL` names the oldest version an acceptance may be of and still count.

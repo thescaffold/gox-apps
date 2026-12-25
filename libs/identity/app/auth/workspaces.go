@@ -63,6 +63,8 @@ func orgError(title string, err error) types.Output {
 		return response.ErrorCode(title, err.Error(), 409, "handle_taken")
 	case errors.Is(err, org.ErrHandleInvalid), errors.Is(err, org.ErrRegion), errors.Is(err, org.ErrInvalid):
 		return response.ErrorCode(title, strings.TrimPrefix(err.Error(), "invalid: "), 400, "invalid")
+	case errors.Is(err, org.ErrNoSelfService):
+		return response.ErrorCode(title, err.Error(), 403, "self_service_off")
 	case errors.Is(err, org.ErrNotAllowed):
 		return response.Forbidden(title, "only the organization's owners and admins can change it")
 	}
@@ -152,6 +154,9 @@ func (c *AuthController) MyWorkspaces(dto *MyWorkspacesDto) types.Output {
 // CreateMyWorkspace makes a new workspace owned by the caller.
 func (c *AuthController) CreateMyWorkspace(dto *CreateMyWorkspaceDto) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, dto.Ctx.Preference)
+	if !org.SelfService() {
+		return orgError(title, org.ErrNoSelfService)
+	}
 	if dto.Ctx.ClientID == "" {
 		// a workspace made here would be recorded under no app, and nobody could switch into it
 		return response.ErrorCode(title, "this session names no app; sign in again before creating a workspace", 400, "invalid")

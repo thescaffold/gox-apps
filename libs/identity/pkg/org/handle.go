@@ -217,8 +217,12 @@ func IsHandleConflict(err error) bool {
 		(strings.Contains(m, "UNIQUE") && strings.Contains(m, "IdentityWorkspaces.handle"))
 }
 
-// SetHandle changes a workspace's handle; only its owners and admins may.
+// SetHandle changes a workspace's handle; only its owners and admins may, and nobody on a host
+// without self-service workspaces (SelfService), which uses AssignHandle.
 func (s *Service) SetHandle(ctx context.Context, ws, actorID, handle string) error {
+	if !SelfService() {
+		return ErrNoSelfService
+	}
 	handle = strings.ToLower(strings.TrimSpace(handle))
 	if err := ValidHandle(handle); err != nil {
 		return err

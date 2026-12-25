@@ -75,6 +75,7 @@ import (
 	"github.com/thescaffold/gox-packages/libs/core/services"
 	"github.com/thescaffold/gox-packages/libs/core/services/otp"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/abuse"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/account"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
@@ -780,7 +781,7 @@ func (c *AuthController) sendVerificationEmail(ref, userId, clientId string, rec
 // bootstrapWorkspace creates a default workspace + owner UCW row for a new
 // user. Same shape as provider/authorize.controller.go's bootstrapWorkspace.
 func (c *AuthController) bootstrapWorkspace(u *identityuser.User, clientId string) *identityworkspace.Workspace {
-	if c.workspaceEntity == nil || c.ucwEntity == nil {
+	if c.workspaceEntity == nil || c.ucwEntity == nil || !org.SelfService() {
 		return nil
 	}
 	ws := &identityworkspace.Workspace{

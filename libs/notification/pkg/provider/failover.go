@@ -20,6 +20,7 @@ var (
 	customEmail    = map[string]func(EmailMessage) bool{}
 	customEmailErr = map[string]EmailSender{}
 	customSMS      = map[string]func(SMSMessage) bool{}
+	customSMSErr   = map[string]SMSSender{}
 )
 
 // EmailSender sends one email and says why it did not go. A provider whose
@@ -67,6 +68,13 @@ func customSMSFor(name string) (func(SMSMessage) bool, bool) {
 	customMu.RLock()
 	defer customMu.RUnlock()
 	f, ok := customSMS[name]
+	return f, ok
+}
+
+func customSMSSenderFor(name string) (SMSSender, bool) {
+	customMu.RLock()
+	defer customMu.RUnlock()
+	f, ok := customSMSErr[name]
 	return f, ok
 }
 
@@ -177,6 +185,9 @@ func sendWithFailoverErr(channel, list string, send func(name string) error) (st
 		recordResult(channel, name, err == nil)
 		if err == nil {
 			return name, nil
+		}
+		if channel == "sms" && stopOnUnknown.Load() && OutcomeUnknown(err) {
+			return name, err // it may have gone: the next provider would send it twice
 		}
 		last, lastErr = name, err
 	}

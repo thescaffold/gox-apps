@@ -4,7 +4,7 @@ Go/Goose microservice for multi-channel notification delivery.
 
 ## Overview
 
-`notification` stores notification templates, rules, messages, and delivery logs. The `pkg/provider` sub-package implements actual delivery via any SMTP server, Mailgun, Zoho Mail and Cloudflare (email), in-app web messages, and stub SMS/mobile channels. Templates are rendered with Mustache before dispatch.
+`notification` stores notification templates, rules, messages, and delivery logs. The `pkg/provider` sub-package implements actual delivery via any SMTP server, Mailgun, Zoho Mail and Cloudflare (email), Termii and Africa's Talking (SMS), in-app web messages, and a stub mobile channel. Templates are rendered with Mustache before dispatch.
 
 ## Endpoints
 
@@ -28,7 +28,7 @@ Go/Goose microservice for multi-channel notification delivery.
 1. Looks up the Template by `log.Key` + `log.Group`
 2. Resolves notification rules for the user
 3. Renders the template body with Mustache using `log.Data`
-4. Dispatches to enabled channels: email (SMTP/Mailgun/Zoho/Cloudflare), web (Message record), SMS/mobile (stub)
+4. Dispatches to enabled channels: email (SMTP/Mailgun/Zoho/Cloudflare), web (Message record), SMS (Termii, Africa's Talking), mobile (stub)
 5. Updates the Log record with delivery status: per channel, the provider that took it and the error when one failed
 
 ## Environment Variables
@@ -130,6 +130,20 @@ NOTIFICATION_EMAIL_DEFAULT_PROVIDER=zoho,mailgun
 ```
 
 A provider that fails `NOTIFICATION_BREAKER_FAILS` times in a row (default 3) is skipped for `NOTIFICATION_BREAKER_COOLDOWN_SECS` (default 60), then given one trial. If every circuit is open the first provider is still tried, so a message is never dropped silently. A single name behaves as before. Hosts can add providers with `provider.RegisterEmailProvider` / `RegisterSMSProvider`. `provider.RegisterEmailSender(name, func(ctx, msg) error)` adds an email provider that says why a message did not go (an API's refusal, a suspended account); the reason reaches the log. A provider name that is neither built in nor registered fails with `ErrUnknownProvider` (it used to go out through Mailgun), so a list such as `envelope,smtp` moves on to SMTP when the host has not installed `envelope`.
+
+### SMS outcomes, and never sending twice
+
+An SMS attempt ends in one of three ways. **Taken**: the provider said so. **Refused**: it answered 4xx or named a reason, or could not be reached at all; the next provider is always tried. **Unknown**: it was reached but timed out, broke off, answered 5xx or gave an answer that cannot be read, so the message may have gone (`provider.OutcomeUnknown(err)`).
+
+After an unknown outcome the next provider is tried by default, which can send a message twice. `provider.StopSMSOnUnknownOutcome(true)` stops there instead. Unknown outcomes count towards the circuit breaker, so a provider that keeps timing out is passed over after a few messages either way.
+
+`TERMII_CHANNEL` picks Termii's route (default `generic`; `dnd` also reaches numbers on the do-not-disturb list, once Termii enables it for the account). `provider.RegisterSMSSender(name, func(ctx, msg) error)` adds an SMS provider that says why a message did not go.
+
+### SMS size, a gate, and a host's own queue
+
+- `pkg/sms`: `Measure(text)` answers the encoding (GSM-7 or UCS-2) and the number of parts a text is billed as. `Fold(text)` writes it in GSM-7 where little is lost ("Ọláolúwa" becomes "Olaoluwa"); letters of another script are kept.
+- `provider.SetSMSGate(func(ctx, provider.SMSRequest) error)` asks the host before every SMS a notification sends: a budget, or a limit per number. Its error is recorded and nothing is sent. No gate is set by default.
+- `ProviderService.SendSMS(ctx, msg)` sends one SMS now with failover, with no log row and no gate, for a host that keeps its own queue.
 
 ### Extra email headers
 

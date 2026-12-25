@@ -166,7 +166,7 @@ func TestEntry_SSOOpensItsOwnWorkspaceAndNoOther(t *testing.T) {
 	if len(mine) != 1 || mine[0].(map[string]any)["workspaceId"] != w.ws {
 		t.Fatalf("sessions hand out %v", mine)
 	}
-	if ws := decode(t, w.r.ctl.MyWorkspaces(&auth.MyWorkspacesDto{Ctx: ctx})).list(); len(ws) != 1 {
+	if ws := decode(t, w.r.ctl.MyWorkspaces(&auth.MyWorkspacesDto{Ctx: ctx})).list(); len(ws) != 1 || ws[0].(map[string]any)["origin"] != siteFor(w.ws).Origin {
 		t.Fatalf("my workspaces = %v", ws)
 	}
 	name := "Taken"

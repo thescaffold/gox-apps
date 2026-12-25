@@ -165,6 +165,9 @@ func (c *AuthController) MyWorkspaces(dto *MyWorkspacesDto) types.Output {
 			if !ok {
 				v["gate"] = reason
 			}
+			if o := entry.OriginOf(context.Background(), w.Id); o != "" {
+				v["origin"] = o // where it is opened
+			}
 		}
 		out = append(out, v)
 	}

@@ -103,7 +103,7 @@ Sign-in, sign-up and passwordless routes refuse a missing `clientId` (400), and 
 
 ## A phone number to sign in with (`pkg/phone`)
 
-`POST /account/phone {phone}` sends a code by SMS (key `phone-verification`), and `POST /account/phone/verify {phone, code}` makes the number the caller's, in place of the one they had; `GET` and `DELETE /account/phone` read and remove it. Numbers are kept in E.164 form (`otp.Normalize`; Nigerian national numbers are accepted). A number belongs to one account: someone who proves another account's number gets **409** `phone_taken`. A person is sent five codes an hour (with `IDENTITY_ABUSE_CONTROL`), and each change is told to their email (`phone-changed`). A code by SMS is a first step only: an account with a second factor is still asked for it.
+Only where the host turns it on (`entry.Rules.ProvenPhones`, below); elsewhere these routes are 404. `POST /account/phone {phone}` sends a code by SMS (key `phone-verification`), and `POST /account/phone/verify {phone, code}` makes the number the caller's, in place of the one they had; `GET` and `DELETE /account/phone` read and remove it. Numbers are kept in E.164 form (`otp.Normalize`; Nigerian national numbers are accepted). A number belongs to one account: someone who proves another account's number gets **409** `phone_taken`. A person is sent five codes an hour (with `IDENTITY_ABUSE_CONTROL`), and each change is told to their email (`phone-changed`). A code by SMS is a first step only: an account with a second factor is still asked for it.
 
 ## Accounts made for someone (`pkg/account`)
 

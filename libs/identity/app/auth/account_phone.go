@@ -23,6 +23,9 @@ import (
 //	POST   /account/phone         {phone}  a code goes to the number
 //	POST   /account/phone/verify  {phone, code}
 //	DELETE /account/phone
+//
+// Only where the host turned it on (entry.Rules.ProvenPhones); elsewhere these are 404, and a
+// phone number signs in to the account named by it, as it always did.
 
 // PhoneDto carries the routes above.
 type PhoneDto struct {
@@ -52,7 +55,7 @@ func provenPhones() bool {
 
 // personAt is the account ref signs in to, or nil.
 func (c *AuthController) personAt(ref, typ string) *identityuser.User {
-	if typ == identityotp.Phone && c.db != nil && c.db.DB != nil {
+	if typ == identityotp.Phone && provenPhones() && c.db != nil && c.db.DB != nil {
 		if id, err := phone.UserFor(context.Background(), c.db.DB, ref); err == nil && id != "" {
 			if u, _ := c.userEntity.First(`"id" = ?`, id); u != nil {
 				return u
@@ -95,6 +98,9 @@ func (c *AuthController) phoneFailed(ctx context.Context, number, title string) 
 
 // phoneCaller is the signed-in person, or the answer when there is none.
 func (c *AuthController) phoneCaller(dto *PhoneDto, title string) (*identityuser.User, types.Output) {
+	if !provenPhones() {
+		return nil, response.NotFound(title, "signing in with a phone number is not available")
+	}
 	if dto.Ctx.UserID == "" || c.signin == nil || c.db == nil || c.db.DB == nil {
 		return nil, response.Unauthorized(title, "sign in first")
 	}

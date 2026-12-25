@@ -164,11 +164,11 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		if u == nil {
 			return response.Unauthorized(title, "the code is invalid or has expired")
 		}
-		// The person's organization may ask for its own sign-in, by their email address. Said only
-		// now that they have proven the number.
-		if c.ssoRequired(u.Email, dto.Site) {
-			return c.ssoEnforcedResponse(pref)
-		}
+	}
+	// The person's organization may ask for its own sign-in, by their email address. Said only now
+	// that they have proven the number.
+	if typ == identityotp.Phone && u != nil && c.ssoRequired(u.Email, dto.Site) {
+		return c.ssoEnforcedResponse(pref)
 	}
 	var ws *identityworkspace.Workspace
 	if isNew {

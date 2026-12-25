@@ -280,3 +280,34 @@ func TestPhone_HonoursRequiredSSOAndTheSecondFactor(t *testing.T) {
 		t.Fatalf("where single sign-on is required: %d %v", rep.code, rep.body)
 	}
 }
+
+// A host that has not turned them on has no phone numbers to prove, and a code by SMS signs in no
+// account by one: a number is a way into its own account only, as it was.
+func TestPhone_OffUnlessTheHostTurnsItOn(t *testing.T) {
+	w := phoneRig(t)
+	u, _ := w.worker("yemi")
+	number := newNumber()
+	w.prove(u, number)
+	entry.Use(nil)
+	w.r.db.Exec(`TRUNCATE "IdentityRateCounters"`)
+
+	for name, out := range map[string]reply{
+		"show":   decode(t, w.r.ctl.PhoneShow(&auth.PhoneDto{Ctx: w.own(u)})),
+		"start":  decode(t, w.r.ctl.PhoneStart(&auth.PhoneDto{Ctx: w.own(u), Phone: newNumber()})),
+		"verify": decode(t, w.r.ctl.PhoneVerify(&auth.PhoneDto{Ctx: w.own(u), Phone: number, Code: "000000"})),
+		"remove": decode(t, w.r.ctl.PhoneRemove(&auth.PhoneDto{Ctx: w.own(u)})),
+	} {
+		if out.code != 404 {
+			t.Errorf("%s: %d %v", name, out.code, out.body)
+		}
+	}
+	w.nextCode(number)
+	since := len(w.heard.all())
+	if rep := w.ask(number); rep.code != 200 {
+		t.Fatalf("ask: %d %v", rep.code, rep.body)
+	}
+	in := w.answer(number, w.sms("otp-login", number, since))
+	if in.code != 200 || in.data()["isNew"] != true || tokenClaims(t, in.data()["accessToken"])["sub"] == u.Id {
+		t.Fatalf("the number signed in to an email account: %d %v", in.code, in.body)
+	}
+}

@@ -94,6 +94,9 @@ func (s *AuthService) IssueTokensByHandle(handle, clientId, workspaceId string) 
 	if err != nil || u == nil {
 		return "", "", errors.New("invalid credentials")
 	}
+	if err := s.MayOpen(context.Background(), u, workspaceId, ""); err != nil {
+		return "", "", err
+	}
 	claims := s.buildClaims(u, clientId, workspaceId)
 	access, err := auth.Sign(claims, s.jwtSecret(), accessExpiry)
 	if err != nil {
@@ -181,7 +184,13 @@ func (s *AuthService) VerifyCredentials(handle, password string) (*user.User, er
 //
 // sid, when given, is the device session the tokens belong to (V0-15): it goes in their claims, so
 // signing that session out ends them at once (revocation.Check).
+//
+// Where the host has rules for it (pkg/entry), a workspace this session may not open is refused
+// (*entry.Refusal).
 func (s *AuthService) IssueTokens(u *user.User, clientId, workspaceId string, sid ...string) (accessToken, refreshToken string, err error) {
+	if err := s.MayOpen(context.Background(), u, workspaceId, first(sid)); err != nil {
+		return "", "", err
+	}
 	claims := s.withSession(s.buildClaims(u, clientId, workspaceId), sid)
 	accessToken, err = auth.Sign(claims, s.jwtSecret(), accessExpiry)
 	if err != nil {
@@ -200,14 +209,19 @@ func (s *AuthService) IssueTokens(u *user.User, clientId, workspaceId string, si
 // else: no refresh token, and no record is written. The browser shell calls it
 // (through the device's sessions) every time it needs a fresh token, and a
 // refresh token per call would fill the table with credentials nobody holds.
-// sid, when given, is the device session it belongs to (see IssueTokens).
+// sid, when given, is the device session it belongs to, and a workspace may be refused (see
+// IssueTokens).
 func (s *AuthService) IssueAccessToken(u *user.User, clientId, workspaceId string, sid ...string) (string, error) {
+	if err := s.MayOpen(context.Background(), u, workspaceId, first(sid)); err != nil {
+		return "", err
+	}
 	return auth.Sign(s.withSession(s.buildClaims(u, clientId, workspaceId), sid), s.jwtSecret(), accessExpiry)
 }
 
 // withSession names the device session in claims ("sid") when there is one, with how its second
 // sign-in step was passed and when ("amr", "auth_time"), so a token re-minted from the session
-// (refresh, a workspace switch) keeps them.
+// (refresh, a workspace switch) keeps them. "bound" is the one workspace the session opens
+// (pkg/entry), absent when it opens any.
 func (s *AuthService) withSession(claims map[string]any, sid []string) map[string]any {
 	if len(sid) == 0 || sid[0] == "" {
 		return claims
@@ -219,8 +233,9 @@ func (s *AuthService) withSession(claims map[string]any, sid []string) map[strin
 	var row struct {
 		Amr      string
 		AuthTime *time.Time
+		Bound    string
 	}
-	if err := s.db.DB.Raw(`SELECT "amr", "auth_time" FROM "IdentityDeviceSessions" WHERE "id" = ?`, sid[0]).Scan(&row).Error; err != nil {
+	if err := s.db.DB.Raw(`SELECT "amr", "auth_time", "bound_workspace_id" AS "bound" FROM "IdentityDeviceSessions" WHERE "id" = ?`, sid[0]).Scan(&row).Error; err != nil {
 		return claims
 	}
 	if row.Amr != "" {
@@ -228,6 +243,9 @@ func (s *AuthService) withSession(claims map[string]any, sid []string) map[strin
 	}
 	if row.AuthTime != nil {
 		claims["auth_time"] = row.AuthTime.Unix()
+	}
+	if row.Bound != "" {
+		claims["bound"] = row.Bound
 	}
 	return claims
 }

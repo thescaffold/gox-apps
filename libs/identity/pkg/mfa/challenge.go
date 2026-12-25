@@ -27,17 +27,19 @@ const (
 
 // Challenge is a proof in progress.
 type Challenge struct {
-	ID         string          `gorm:"column:id;primaryKey"`
-	TokenHash  string          `gorm:"column:token_hash"`
-	Purpose    string          `gorm:"column:purpose"`
-	UserID     string          `gorm:"column:user_id"`
-	ClientID   string          `gorm:"column:client_id"`
-	UserAgent  string          `gorm:"column:user_agent"`
-	Session    json.RawMessage `gorm:"column:session;type:jsonb"`
-	Attempts   int             `gorm:"column:attempts"`
-	ExpiresAt  time.Time       `gorm:"column:expires_at"`
-	ConsumedAt *time.Time      `gorm:"column:consumed_at"`
-	CreatedAt  time.Time       `gorm:"column:created_at"`
+	ID        string          `gorm:"column:id;primaryKey"`
+	TokenHash string          `gorm:"column:token_hash"`
+	Purpose   string          `gorm:"column:purpose"`
+	UserID    string          `gorm:"column:user_id"`
+	ClientID  string          `gorm:"column:client_id"`
+	UserAgent string          `gorm:"column:user_agent"`
+	Session   json.RawMessage `gorm:"column:session;type:jsonb"`
+	// Carry is what the host wants back when the sign-in completes (StartSignInWith).
+	Carry      string     `gorm:"column:carry"`
+	Attempts   int        `gorm:"column:attempts"`
+	ExpiresAt  time.Time  `gorm:"column:expires_at"`
+	ConsumedAt *time.Time `gorm:"column:consumed_at"`
+	CreatedAt  time.Time  `gorm:"column:created_at"`
 }
 
 func (Challenge) TableName() string { return "IdentityMfaChallenges" }
@@ -62,7 +64,7 @@ func newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func (s *Service) open(ctx context.Context, purpose, userID, clientID, userAgent string, session json.RawMessage) (string, time.Time, error) {
+func (s *Service) open(ctx context.Context, purpose, userID, clientID, userAgent string, session json.RawMessage, carry string) (string, time.Time, error) {
 	tok, err := newToken()
 	if err != nil {
 		return "", time.Time{}, err
@@ -70,7 +72,7 @@ func (s *Service) open(ctx context.Context, purpose, userID, clientID, userAgent
 	now := s.now()
 	c := Challenge{
 		ID: newID(), TokenHash: hashToken(tok), Purpose: purpose, UserID: userID, ClientID: clientID,
-		UserAgent: userAgent, Session: session, ExpiresAt: now.Add(challengeTTL), CreatedAt: now,
+		UserAgent: userAgent, Session: session, Carry: carry, ExpiresAt: now.Add(challengeTTL), CreatedAt: now,
 	}
 	// Old challenges are swept as new ones are made.
 	_ = s.DB.WithContext(ctx).Where(`"expires_at" < ?`, now.Add(-time.Hour)).Delete(&Challenge{}).Error
@@ -83,11 +85,17 @@ func (s *Service) open(ctx context.Context, purpose, userID, clientID, userAgent
 // StartSignIn opens the second step of a sign-in the first factor has passed.
 // The host answers with the Pending instead of tokens.
 func (s *Service) StartSignIn(ctx context.Context, userID, clientID, userAgent string) (Pending, error) {
+	return s.StartSignInWith(ctx, userID, clientID, userAgent, "")
+}
+
+// StartSignInWith is StartSignIn with carry, the host's own record of how the first step was
+// passed; Completed gives it back. The browser never sees it.
+func (s *Service) StartSignInWith(ctx context.Context, userID, clientID, userAgent, carry string) (Pending, error) {
 	st, err := s.Status(ctx, userID)
 	if err != nil {
 		return Pending{}, err
 	}
-	tok, exp, err := s.open(ctx, PurposeSignIn, userID, clientID, userAgent, nil)
+	tok, exp, err := s.open(ctx, PurposeSignIn, userID, clientID, userAgent, nil, carry)
 	if err != nil {
 		return Pending{}, err
 	}
@@ -103,7 +111,7 @@ func (s *Service) StartStepUp(ctx context.Context, userID string) (Pending, erro
 	if !st.Enabled {
 		return Pending{}, ErrNotEnrolled
 	}
-	tok, exp, err := s.open(ctx, PurposeStepUp, userID, "", "", nil)
+	tok, exp, err := s.open(ctx, PurposeStepUp, userID, "", "", nil, "")
 	if err != nil {
 		return Pending{}, err
 	}
@@ -164,6 +172,7 @@ type Completed struct {
 	ClientID  string
 	UserAgent string
 	Method    string
+	Carry     string
 }
 
 // CompleteSignIn proves the second step of a sign-in. The host then issues
@@ -222,5 +231,5 @@ func (s *Service) complete(ctx context.Context, token, purpose, userID string, p
 	if err := s.consume(ctx, c.ID); err != nil {
 		return Completed{}, err
 	}
-	return Completed{UserID: c.UserID, ClientID: c.ClientID, UserAgent: c.UserAgent, Method: method}, nil
+	return Completed{UserID: c.UserID, ClientID: c.ClientID, UserAgent: c.UserAgent, Method: method, Carry: c.Carry}, nil
 }

@@ -9,9 +9,9 @@ import (
 	"gorm.io/gorm"
 
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/invitation"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
-	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -19,6 +19,7 @@ import (
 // InvitationRegisterDto carries POST /invitations/register.
 type InvitationRegisterDto struct {
 	Ctx           ntxctx.NTXContext `context:"ntx"`
+	Site          entry.Site        `context:"site"`
 	Token         string            `json:"token"         binding:"required"`
 	ClientId      string            `json:"clientId"`
 	Secret        string            `json:"secret"        binding:"required"`
@@ -61,7 +62,8 @@ func (c *AuthController) InvitationRegister(dto *InvitationRegisterDto) types.Ou
 	if p.HasAccount != nil && *p.HasAccount {
 		return invitationError(title, invitation.ErrHasAccount)
 	}
-	if sso.Enforced(ctx, p.Email) {
+	// The workspace joined decides, wherever the invitation was opened (pkg/entry).
+	if c.ssoRequired(p.Email, entry.Site{WorkspaceID: p.WorkspaceID}) {
 		return c.ssoEnforcedResponse(pref)
 	}
 	name := strings.TrimSpace(strings.TrimSpace(dto.FirstName) + " " + strings.TrimSpace(dto.LastName))
@@ -106,7 +108,7 @@ func (c *AuthController) InvitationRegister(dto *InvitationRegisterDto) types.Ou
 		return response.Unauthorized(title, err.Error())
 	}
 	c.logDeviceLogin(deviceID, sessionID, dto.Ctx)
-	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionID, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionID, dto.Site, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,

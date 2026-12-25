@@ -21,10 +21,12 @@ import (
 type sloState struct {
 	ConnectionID string `json:"c"`
 	RequestID    string `json:"q"`
+	// Origin is the address the person signed out at, to come back to ("" for the host's own).
+	Origin string `json:"o,omitempty"`
 }
 
 // ssoSignedOutURL is where the browser lands once single logout is done.
-func ssoSignedOutURL(errCode string) string {
+func ssoSignedOutURL(origin, errCode string) string {
 	p := os.Getenv("SSO_SIGNED_OUT_PATH")
 	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		p = "/guard/login?signedout=sso"
@@ -36,12 +38,15 @@ func ssoSignedOutURL(errCode string) string {
 		}
 		p += sep + "error=" + url.QueryEscape(errCode)
 	}
-	return ssoBaseURL() + p
+	if origin == "" {
+		origin = ssoBaseURL()
+	}
+	return origin + p
 }
 
 // samlLogoutStart makes the signed LogoutRequest URL for a SAML session that is being signed out
 // here, or "" when its connection offers no single logout.
-func (c *AuthController) samlLogoutStart(connectionID, nameID, sessionIndex string) string {
+func (c *AuthController) samlLogoutStart(connectionID, nameID, sessionIndex, origin string) string {
 	if !c.ssoReady() || connectionID == "" || nameID == "" {
 		return ""
 	}
@@ -63,7 +68,7 @@ func (c *AuthController) samlLogoutStart(connectionID, nameID, sessionIndex stri
 	if err != nil {
 		return ""
 	}
-	b, _ := json.Marshal(sloState{ConnectionID: conn.ID, RequestID: requestID})
+	b, _ := json.Marshal(sloState{ConnectionID: conn.ID, RequestID: requestID, Origin: origin})
 	c.cache.Set(ssoSloPrefix+state, string(b), ssoStateTTL)
 	return redirect
 }
@@ -96,17 +101,16 @@ func (c *AuthController) SsoSamlSlo(dto *SsoSamlSloDto) types.Output {
 	switch {
 	case q.Get("SAMLResponse") != "":
 		key := ssoSloPrefix + q.Get("RelayState")
-		raw, ok := c.cache.Get(key)
-		c.cache.Del(key) // single use
+		raw, ok := c.takeCached(key) // single use
 		var st sloState
 		if !ok || json.Unmarshal([]byte(raw), &st) != nil || st.ConnectionID != conn.ID {
-			return output.Redirect(ssoSignedOutURL("slo_expired"))
+			return output.Redirect(ssoSignedOutURL("", "slo_expired"))
 		}
 		if err := c.ssoClient.SAMLLogoutResponseVerify(sp, idp, dto.Query, []string{st.RequestID}); err != nil {
 			slog.Warn("sso: SAML LogoutResponse refused", "workspace", conn.WorkspaceID, "reason", err.Error())
-			return output.Redirect(ssoSignedOutURL("slo_refused"))
+			return output.Redirect(ssoSignedOutURL(st.Origin, "slo_refused"))
 		}
-		return output.Redirect(ssoSignedOutURL(""))
+		return output.Redirect(ssoSignedOutURL(st.Origin, ""))
 
 	case q.Get("SAMLRequest") != "":
 		lr, err := c.ssoClient.SAMLLogoutRequestVerify(sp, idp, dto.Query, c.ssoStore.ReplayCache(conn.ID))

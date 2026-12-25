@@ -2,17 +2,23 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/awesome-goose/goose/io/output"
 	"github.com/awesome-goose/goose/types"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
@@ -47,6 +53,16 @@ import (
 // (logoutUrl) for the browser to go on to; a LogoutRequest from the IdP ends
 // the sessions it names. IdP-initiated sign-in stays refused (D-27).
 //
+// Where the host serves each workspace at its own address (pkg/entry), all of
+// it is that workspace's alone: start uses the connection of the workspace
+// whose address it is called at (an email is optional there), the browser
+// comes back to that address, and the session opens that workspace and no
+// other. The browser that starts must be the one that finishes: start takes
+// {challenge}, the base64url SHA-256 of a secret the page keeps, and exchange
+// takes the secret as {verifier}, so a callback link made in one browser signs
+// nobody in on another. Every sign-in checks again that the workspace still
+// owns the address's domain.
+//
 // Tokens never appear in a URL: the callback hands the app a short-lived,
 // single-use code that /sso/exchange turns into a session.
 
@@ -67,6 +83,10 @@ type ssoState struct {
 	ReturnTo     string `json:"r"`
 	// RequestID is the SAML AuthnRequest the response must answer.
 	RequestID string `json:"q,omitempty"`
+	// Under the host's rules (pkg/entry): the address the sign-in started at,
+	// and what proves the browser that finishes it is the one that started it.
+	Origin    string `json:"o,omitempty"`
+	Challenge string `json:"h,omitempty"`
 }
 
 type ssoResult struct {
@@ -75,6 +95,10 @@ type ssoResult struct {
 	IsNew    bool   `json:"n"`
 	// A SAML sign-in: what single logout names the session by.
 	SAML *ssoSession `json:"s,omitempty"`
+	// See ssoState; WorkspaceID is the connection's.
+	Origin      string `json:"o,omitempty"`
+	Challenge   string `json:"h,omitempty"`
+	WorkspaceID string `json:"w,omitempty"`
 }
 
 // ssoSession is a SAML session as the IdP knows it.
@@ -84,14 +108,12 @@ type ssoSession struct {
 	SessionIndex string `json:"i"`
 }
 
-const (
-	ssoMfaPrefix = "identity:sso:mfa:" // a SAML session waiting on the second factor
-	ssoSloPrefix = "identity:sso:slo:" // a LogoutRequest this side sent
-)
+const ssoSloPrefix = "identity:sso:slo:" // a LogoutRequest this side sent
 
 // SsoDiscoverDto carries POST /sso/discover.
 type SsoDiscoverDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
+	Site     entry.Site        `context:"site"`
 	Email    string            `json:"email" binding:"required"`
 	ClientId string            `json:"clientId"`
 }
@@ -99,10 +121,14 @@ type SsoDiscoverDto struct {
 // SsoStartDto carries POST /sso/start.
 type SsoStartDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
-	Email    string            `json:"email"    binding:"required"`
+	Site     entry.Site        `context:"site"`
+	Email    string            `json:"email"`
 	ClientId string            `json:"clientId" binding:"required"`
 	// ReturnTo is a same-origin path the app resumes at ("/sso/complete").
 	ReturnTo string `json:"returnTo"`
+	// Challenge is the base64url SHA-256 of a secret the page keeps and gives
+	// to the exchange as verifier: only the browser that started finishes.
+	Challenge string `json:"challenge"`
 }
 
 // SsoCallbackDto carries GET /sso/callback.
@@ -111,12 +137,16 @@ type SsoCallbackDto struct {
 	Code  string            `query:"code"`
 	State string            `query:"state"`
 	Error string            `query:"error"`
+	// Iss names the provider that answers (RFC 9207), when it says.
+	Iss string `query:"iss"`
 }
 
 // SsoExchangeDto carries POST /sso/exchange.
 type SsoExchangeDto struct {
 	Ctx       ntxctx.NTXContext `context:"ntx"`
+	Site      entry.Site        `context:"site"`
 	Code      string            `json:"code"     binding:"required"`
+	Verifier  string            `json:"verifier"`
 	UserAgent string            `json:"userAgent"`
 	Cookie    string            `header:"Cookie"`
 }
@@ -277,6 +307,9 @@ func (c *AuthController) samlIdP(ctx context.Context, conn *sso.Connection) (*ss
 // safeReturnTo accepts only a same-origin absolute path.
 func safeReturnTo(p string) string {
 	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n") {
+		if r := entry.Current(); r != nil && r.SSOPath != "" {
+			return r.SSOPath
+		}
 		return "/sso/complete"
 	}
 	return p
@@ -291,11 +324,94 @@ func (c *AuthController) SsoDiscover(dto *SsoDiscoverDto) types.Output {
 	if !c.ssoReady() {
 		return response.Success(map[string]any{"sso": false, "enforced": false}, title, "ok", nil)
 	}
+	if entry.On() {
+		return response.Success(c.discoverAt(context.Background(), dto.Site, dto.Email), title, "ok", nil)
+	}
 	conn, err := c.ssoStore.ForEmail(context.Background(), dto.Email)
 	if err != nil {
 		return response.Success(map[string]any{"sso": false, "enforced": false}, title, "ok", nil)
 	}
 	return response.Success(map[string]any{"sso": true, "enforced": conn.Enforce, "protocol": conn.Protocol}, title, "ok", nil)
+}
+
+// discoverAt is SsoDiscover under the host's rules: at a workspace's address,
+// its own connection (for the email when one is given); at the host's own, the
+// workspace that owns the email's domain and the address to sign in at.
+func (c *AuthController) discoverAt(ctx context.Context, site entry.Site, email string) map[string]any {
+	none := map[string]any{"sso": false, "enforced": false}
+	if site.WorkspaceID == "" {
+		conn, err := c.ssoStore.OwnerForEmail(ctx, email)
+		if err != nil {
+			return none
+		}
+		origin := entry.OriginOf(ctx, conn.WorkspaceID)
+		if origin == "" {
+			return none
+		}
+		return map[string]any{"sso": true, "enforced": conn.Enforce, "protocol": conn.Protocol, "origin": origin}
+	}
+	conn, ok := c.siteConnection(ctx, site, email)
+	if !ok {
+		return none
+	}
+	return map[string]any{"sso": true, "enforced": conn.Enforce, "protocol": conn.Protocol}
+}
+
+// siteConnection is the connection of the site's workspace, when it can sign
+// someone in: it still owns a domain, and the email's when one is given.
+func (c *AuthController) siteConnection(ctx context.Context, site entry.Site, email string) (*sso.Connection, bool) {
+	if site.WorkspaceID == "" {
+		return nil, false
+	}
+	conn, err := c.ssoStore.ForWorkspace(ctx, site.WorkspaceID)
+	if err != nil {
+		return nil, false
+	}
+	owned, err := sso.OwnedDomains(ctx, conn)
+	if err != nil || len(owned) == 0 {
+		return nil, false
+	}
+	return conn, strings.TrimSpace(email) == "" || slices.Contains(owned, sso.EmailDomain(email))
+}
+
+// startFor finds the connection a sign-in uses, or answers why there is none.
+func (c *AuthController) startFor(ctx context.Context, dto *SsoStartDto, title string) (*sso.Connection, types.Output) {
+	if !entry.On() {
+		conn, err := c.ssoStore.ForEmail(ctx, dto.Email)
+		if err != nil {
+			return nil, response.NotFound(title, "single sign-on is not set up for this email")
+		}
+		return conn, nil
+	}
+	if out, bad := needClient(title, dto.ClientId); bad {
+		return nil, out
+	}
+	if !challengeRE.MatchString(dto.Challenge) {
+		return nil, response.ErrorCode(title, "a challenge is required: the base64url SHA-256 of a secret this page keeps", 400, "invalid")
+	}
+	conn, ok := c.siteConnection(ctx, dto.Site, dto.Email)
+	if !ok || dto.Site.Origin == "" {
+		return nil, response.ErrorCode(title, "single sign-on is not set up here for this email", 404, "sso_not_set_up")
+	}
+	return conn, nil
+}
+
+var challengeRE = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+// provesChallenge reports whether verifier is the secret challenge was made from.
+func provesChallenge(challenge, verifier string) bool {
+	sum := sha256.Sum256([]byte(verifier))
+	return verifier != "" && subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) == 1
+}
+
+// newSsoState is what every protocol's start remembers.
+func newSsoState(conn *sso.Connection, dto *SsoStartDto) ssoState {
+	st := ssoState{ConnectionID: conn.ID, ClientID: dto.ClientId, Challenge: dto.Challenge,
+		Email: strings.ToLower(strings.TrimSpace(dto.Email)), ReturnTo: safeReturnTo(dto.ReturnTo)}
+	if entry.On() {
+		st.Origin = dto.Site.Origin
+	}
+	return st
 }
 
 // SsoStart begins a sign-in: it returns the identity provider's authorize URL.
@@ -305,9 +421,9 @@ func (c *AuthController) SsoStart(dto *SsoStartDto) types.Output {
 		return response.NotFound(title, "single sign-on is not available")
 	}
 	ctx := context.Background()
-	conn, err := c.ssoStore.ForEmail(ctx, dto.Email)
-	if err != nil {
-		return response.NotFound(title, "single sign-on is not set up for this email")
+	conn, out := c.startFor(ctx, dto, title)
+	if out != nil {
+		return out
 	}
 	if conn.SAML() {
 		return c.samlStart(ctx, conn, dto, title)
@@ -322,8 +438,8 @@ func (c *AuthController) SsoStart(dto *SsoStartDto) types.Output {
 	if e1 != nil || e2 != nil || e3 != nil {
 		return response.InternalServerError(title, "could not start sign-in")
 	}
-	st := ssoState{ConnectionID: conn.ID, Nonce: nonce, Verifier: verifier, ClientID: dto.ClientId,
-		Email: strings.ToLower(strings.TrimSpace(dto.Email)), ReturnTo: safeReturnTo(dto.ReturnTo)}
+	st := newSsoState(conn, dto)
+	st.Nonce, st.Verifier = nonce, verifier
 	b, _ := json.Marshal(st)
 	c.cache.Set(ssoStatePrefix+state, string(b), ssoStateTTL)
 	return response.Success(map[string]any{
@@ -347,8 +463,8 @@ func (c *AuthController) samlStart(ctx context.Context, conn *sso.Connection, dt
 	if err != nil {
 		return response.InternalServerError(title, "could not start sign-in")
 	}
-	st := ssoState{ConnectionID: conn.ID, RequestID: requestID, ClientID: dto.ClientId,
-		Email: strings.ToLower(strings.TrimSpace(dto.Email)), ReturnTo: safeReturnTo(dto.ReturnTo)}
+	st := newSsoState(conn, dto)
+	st.RequestID = requestID
 	b, _ := json.Marshal(st)
 	c.cache.Set(ssoStatePrefix+state, string(b), ssoStateTTL)
 	return response.Success(map[string]any{"url": redirect}, title, "ok", nil)
@@ -358,7 +474,19 @@ func (c *AuthController) samlStart(ctx context.Context, conn *sso.Connection, dt
 // detail about why leaves the server: the reasons are for the logs and for
 // the company's admin, not for whoever is at the keyboard.
 func ssoFail(returnTo, code string) types.Output {
-	return output.Redirect(ssoBaseURL() + safeReturnTo(returnTo) + "?error=" + url.QueryEscape(code))
+	return ssoState{ReturnTo: returnTo}.fail(code)
+}
+
+func (st ssoState) fail(code string) types.Output { return st.back("error", code) }
+
+// back sends the browser to where the sign-in started with one query
+// parameter. The address is the one kept at the start, never one a request names.
+func (st ssoState) back(key, value string) types.Output {
+	origin := st.Origin
+	if origin == "" {
+		origin = ssoBaseURL()
+	}
+	return output.Redirect(origin + safeReturnTo(st.ReturnTo) + "?" + key + "=" + url.QueryEscape(value))
 }
 
 // SsoCallback is where the identity provider sends the browser back.
@@ -366,8 +494,7 @@ func (c *AuthController) SsoCallback(dto *SsoCallbackDto) types.Output {
 	if !c.ssoReady() || dto.State == "" {
 		return ssoFail("", "invalid_request")
 	}
-	raw, ok := c.cache.Get(ssoStatePrefix + dto.State)
-	c.cache.Del(ssoStatePrefix + dto.State) // single use, even on failure
+	raw, ok := c.takeCached(ssoStatePrefix + dto.State) // single use, even on failure
 	if !ok {
 		return ssoFail("", "expired")
 	}
@@ -376,28 +503,31 @@ func (c *AuthController) SsoCallback(dto *SsoCallbackDto) types.Output {
 		return ssoFail("", "invalid_request")
 	}
 	if dto.Error != "" || dto.Code == "" {
-		return ssoFail(st.ReturnTo, "denied")
+		return st.fail("denied")
 	}
 	ctx := context.Background()
 	conn, err := c.ssoStore.ByID(ctx, st.ConnectionID)
 	if err != nil {
-		return ssoFail(st.ReturnTo, "invalid_request")
+		return st.fail("invalid_request")
 	}
 	secret, err := tokenstore.OpenProviderToken(conn.SecretSealed, tokenstore.Key())
 	if err != nil || secret == "" {
-		return ssoFail(st.ReturnTo, "misconfigured")
+		return st.fail("misconfigured")
 	}
 	d, err := c.ssoClient.Discover(ctx, conn.Issuer)
 	if err != nil {
-		return ssoFail(st.ReturnTo, "provider_unreachable")
+		return st.fail("provider_unreachable")
+	}
+	if entry.On() && dto.Iss != "" && strings.TrimRight(dto.Iss, "/") != strings.TrimRight(d.Issuer, "/") {
+		return st.fail("invalid_request") // another provider's answer
 	}
 	idToken, err := c.ssoClient.Exchange(ctx, d, conn.OIDCClientID, secret, dto.Code, ssoRedirectURI(), st.Verifier)
 	if err != nil {
-		return ssoFail(st.ReturnTo, "provider_rejected")
+		return st.fail("provider_rejected")
 	}
 	claims, err := c.ssoClient.Verify(ctx, d, idToken, conn.OIDCClientID, st.Nonce)
 	if err != nil {
-		return ssoFail(st.ReturnTo, "invalid_token")
+		return st.fail("invalid_token")
 	}
 	return c.ssoAdmit(ctx, conn, st, claims)
 }
@@ -411,8 +541,7 @@ func (c *AuthController) SsoSamlAcs(dto *SsoSamlAcsDto) types.Output {
 	if !c.ssoReady() || dto.RelayState == "" {
 		return ssoFail("", "invalid_request")
 	}
-	raw, ok := c.cache.Get(ssoStatePrefix + dto.RelayState)
-	c.cache.Del(ssoStatePrefix + dto.RelayState) // single use, even on failure
+	raw, ok := c.takeCached(ssoStatePrefix + dto.RelayState) // single use, even on failure
 	if !ok {
 		return ssoFail("", "expired")
 	}
@@ -423,23 +552,23 @@ func (c *AuthController) SsoSamlAcs(dto *SsoSamlAcsDto) types.Output {
 	ctx := context.Background()
 	conn, err := c.ssoStore.ByID(ctx, st.ConnectionID)
 	if err != nil || !conn.SAML() || conn.WorkspaceID != dto.Workspace {
-		return ssoFail(st.ReturnTo, "invalid_request")
+		return st.fail("invalid_request")
 	}
 	if dto.SAMLResponse == "" {
-		return ssoFail(st.ReturnTo, "denied")
+		return st.fail("denied")
 	}
 	idp, err := c.samlIdP(ctx, conn)
 	if err != nil {
-		return ssoFail(st.ReturnTo, "misconfigured")
+		return st.fail("misconfigured")
 	}
 	claims, err := c.ssoClient.SAMLVerify(samlSP(conn.WorkspaceID), idp, dto.SAMLResponse, st.RequestID, c.ssoStore.ReplayCache(conn.ID))
 	if errors.Is(err, sso.ErrSAMLDenied) {
-		return ssoFail(st.ReturnTo, "denied")
+		return st.fail("denied")
 	}
 	if err != nil {
 		// The reason is for the company's admin, in the logs.
 		slog.Warn("sso: SAML response refused", "workspace", conn.WorkspaceID, "reason", err.Error())
-		return ssoFail(st.ReturnTo, "invalid_token")
+		return st.fail("invalid_token")
 	}
 	return c.ssoAdmit(ctx, conn, st, claims)
 }
@@ -480,7 +609,7 @@ func (c *AuthController) ssoAdmit(ctx context.Context, conn *sso.Connection, st 
 	// The provider must vouch for the address, and it must be the one this
 	// company owns: a token for someone@other.example is not this company's.
 	if !claims.EmailVerified {
-		return ssoFail(st.ReturnTo, "email_unverified")
+		return st.fail("email_unverified")
 	}
 	owns := false
 	for _, dom := range conn.Domains() {
@@ -489,18 +618,29 @@ func (c *AuthController) ssoAdmit(ctx context.Context, conn *sso.Connection, st 
 		}
 	}
 	if !owns {
-		return ssoFail(st.ReturnTo, "wrong_domain")
+		return st.fail("wrong_domain")
 	}
 	dir := sso.CurrentDirectory()
 	if dir == nil {
-		return ssoFail(st.ReturnTo, "misconfigured")
+		return st.fail("misconfigured")
+	}
+	if entry.On() {
+		// Owned when the connection was saved is not enough: a domain that has
+		// lapsed or moved since is not this workspace's to sign people in with.
+		still, err := dir.OwnsDomain(ctx, conn.WorkspaceID, sso.EmailDomain(claims.Email))
+		if err != nil {
+			return st.fail("error")
+		}
+		if !still {
+			return st.fail("domain_unverified")
+		}
 	}
 	invited, err := dir.Invited(ctx, conn.WorkspaceID, claims.Email)
 	if err != nil {
-		return ssoFail(st.ReturnTo, "error")
+		return st.fail("error")
 	}
 	if !invited {
-		return ssoFail(st.ReturnTo, "not_invited")
+		return st.fail("not_invited")
 	}
 
 	u, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, claims.Email, claims.Email)
@@ -513,7 +653,7 @@ func (c *AuthController) ssoAdmit(ctx context.Context, conn *sso.Connection, st 
 		}
 		u = &identityuser.User{Ref: &r, Type: &t, Name: name, Email: claims.Email}
 		if err := c.userEntity.Insert(u); err != nil {
-			return ssoFail(st.ReturnTo, "error")
+			return st.fail("error")
 		}
 		ws := c.bootstrapWorkspace(u, st.ClientID)
 		c.upsertAttributes(u.Id, "user", map[string]string{t: claims.Email})
@@ -521,27 +661,28 @@ func (c *AuthController) ssoAdmit(ctx context.Context, conn *sso.Connection, st 
 		identityuser.Created(c.tracker, u, st.ClientID, wsID(ws), "sso")
 	} else {
 		if c.closedForGood(u.Id) {
-			return ssoFail(st.ReturnTo, "denied")
+			return st.fail("denied")
 		}
 		if suspended, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "suspended_at"); suspended != nil {
-			return ssoFail(st.ReturnTo, "suspended")
+			return st.fail("suspended")
 		}
 	}
 	if err := dir.Joined(sso.WithClientID(ctx, st.ClientID), conn.WorkspaceID, u.Id, claims.Email); err != nil {
-		return ssoFail(st.ReturnTo, "error")
+		slog.Warn("sso: the person could not join", "workspace", conn.WorkspaceID, "reason", err.Error())
+		return st.fail("error")
 	}
 
 	code, err := sso.Random(24)
 	if err != nil {
-		return ssoFail(st.ReturnTo, "error")
+		return st.fail("error")
 	}
-	res := ssoResult{UserID: u.Id, ClientID: st.ClientID, IsNew: isNew}
+	res := ssoResult{UserID: u.Id, ClientID: st.ClientID, IsNew: isNew, Origin: st.Origin, Challenge: st.Challenge, WorkspaceID: conn.WorkspaceID}
 	if conn.SAML() && claims.Subject != "" {
 		res.SAML = &ssoSession{ConnectionID: conn.ID, NameID: claims.Subject, SessionIndex: claims.SessionIndex}
 	}
 	rb, _ := json.Marshal(res)
 	c.cache.Set(ssoResultPrefix+code, string(rb), ssoResultTTL)
-	return output.Redirect(ssoBaseURL() + st.ReturnTo + "?code=" + url.QueryEscape(code))
+	return st.back("code", code)
 }
 
 // SsoExchange turns the one-time code into a session, in the same shape as a
@@ -549,8 +690,7 @@ func (c *AuthController) ssoAdmit(ctx context.Context, conn *sso.Connection, st 
 func (c *AuthController) SsoExchange(dto *SsoExchangeDto) types.Output {
 	pref := dto.Ctx.Preference
 	title := c.lang.Translate("apps.identity.app.title", nil, pref)
-	raw, ok := c.cache.Get(ssoResultPrefix + dto.Code)
-	c.cache.Del(ssoResultPrefix + dto.Code)
+	raw, ok := c.takeCached(ssoResultPrefix + dto.Code)
 	if !ok {
 		return response.Unauthorized(title, "the sign-in link has expired")
 	}
@@ -558,27 +698,30 @@ func (c *AuthController) SsoExchange(dto *SsoExchangeDto) types.Output {
 	if json.Unmarshal([]byte(raw), &res) != nil {
 		return response.Unauthorized(title, "the sign-in link has expired")
 	}
+	from := signInOrigin{SAML: res.SAML}
+	if res.Challenge != "" && !provesChallenge(res.Challenge, dto.Verifier) {
+		return response.ErrorCode(title, "this sign-in was started in another browser; start again here", 401, "sso_other_browser")
+	}
+	if entry.On() {
+		if res.Challenge == "" || res.Origin == "" || res.Origin != dto.Site.Origin || res.WorkspaceID != dto.Site.WorkspaceID {
+			return response.Unauthorized(title, "the sign-in link has expired")
+		}
+		// The provider speaks for its own workspace: the session opens that one and no other.
+		from.Bound, from.SSO = res.WorkspaceID, res.WorkspaceID
+	}
 	u, _ := c.userEntity.First(`"id" = ?`, res.UserID)
 	if u == nil {
 		return response.Unauthorized(title, "the sign-in link has expired")
 	}
-	if out, stop := c.secondStep(u, res.ClientID, dto.UserAgent, pref, func(challenge string) {
-		// The device session is made after the second factor: keep the SAML session for it.
-		if res.SAML != nil {
-			b, _ := json.Marshal(res.SAML)
-			c.cache.Set(ssoMfaPrefix+challenge, string(b), 10*time.Minute)
-		}
-	}); stop {
+	if out, stop := c.secondStep(u, res.ClientID, dto.UserAgent, pref, from); stop {
 		return out
 	}
 	c.reopen(u.Id) // signing in during a deletion grace period keeps the account
-	workspaces := c.workspacesForUser(u.Id, res.ClientID)
-	workspaceID := ""
-	if len(workspaces) > 0 {
-		workspaceID = workspaces[0].Id
+	deviceID, sessionID := c.bootstrapDevice(u.Id, res.ClientID, dto.UserAgent, cookieValue(dto.Cookie, DeviceCookie), from)
+	if sessionID == "" && entry.On() {
+		return response.InternalServerError(title, "the sign-in could not be completed")
 	}
-	deviceID, sessionID := c.bootstrapDevice(u.Id, res.ClientID, dto.UserAgent, cookieValue(dto.Cookie, DeviceCookie))
-	c.linkSSOSession(sessionID, res.SAML)
+	workspaceID := c.startWorkspace(u, res.ClientID, sessionID, dto.Site)
 	access, refresh, err := c.auth.IssueTokens(u, res.ClientID, workspaceID, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, err.Error())
@@ -587,7 +730,7 @@ func (c *AuthController) SsoExchange(dto *SsoExchangeDto) types.Output {
 	// what the browser re-mints its token from (GET sessions), and it hands out the
 	// workspace's token once the person creates or joins one.
 	c.logDeviceLogin(deviceID, sessionID, dto.Ctx)
-	return withDeviceCookie(response.Success(c.sessionPayload(u, res.ClientID, sessionID, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(u, res.ClientID, sessionID, dto.Site, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,
@@ -611,17 +754,13 @@ func (c *AuthController) ssoAdmin(ntx ntxctx.NTXContext) bool {
 
 // spView is what the console shows an admin to register with an IdP: the
 // OpenID redirect URI and the workspace's SAML service provider.
-// linkSSOSession records on a device session the SAML session it came from (or clears it: a
-// password sign-in on the same device is not the IdP's to end).
-func (c *AuthController) linkSSOSession(sessionID string, s *ssoSession) {
-	if sessionID == "" || c.db == nil || c.db.DB == nil {
-		return
+// cameThrough reports whether device session sid was made by the workspace's single sign-on.
+func (c *AuthController) cameThrough(sid, workspaceID string) bool {
+	if sid == "" || c.deviceSessionEntity == nil {
+		return false
 	}
-	if s == nil {
-		s = &ssoSession{}
-	}
-	_ = c.db.DB.Exec(`UPDATE "IdentityDeviceSessions" SET "sso_connection_id" = ?, "sso_name_id" = ?, "sso_session_index" = ? WHERE "id" = ?`,
-		s.ConnectionID, s.NameID, s.SessionIndex, sessionID).Error
+	row, _ := c.deviceSessionEntity.First(`"id" = ? AND "sso_workspace_id" = ?`, sid, workspaceID)
+	return row != nil
 }
 
 func spView(workspaceID string) map[string]any {
@@ -697,7 +836,7 @@ func (c *AuthController) SsoSpKey(dto *SsoSpKeyDto) types.Output {
 	if !c.ssoAdmin(dto.Ctx) {
 		return response.Forbidden(title, "only company admins can manage single sign-on")
 	}
-	ctx := context.Background()
+	ctx := sso.WithActor(context.Background(), dto.Ctx.UserID)
 	ws := dto.Ctx.WorkspaceID
 	seal := tokenstore.Key()
 	if len(seal) != 32 {
@@ -829,9 +968,25 @@ func (c *AuthController) SsoPutConnection(dto *SsoConnectionDto) types.Output {
 		return response.BadRequest(title, "claim at least one of your verified domains")
 	}
 	// A domain belongs to one company's SSO.
+	claimant := c.ssoStore.ForEmail
+	if entry.On() {
+		claimant = c.ssoStore.OwnerForEmail // a claim whose domain has moved on blocks nobody
+	}
 	for _, d := range domains {
-		if other, err := c.ssoStore.ForEmail(ctx, "x@"+d); err == nil && other.WorkspaceID != dto.Ctx.WorkspaceID {
+		if other, err := claimant(ctx, "x@"+d); err == nil && other.WorkspaceID != dto.Ctx.WorkspaceID {
 			return response.Conflict(title, d+" is already claimed by another company")
+		}
+	}
+
+	// Requiring it shuts everyone at those domains out until it works, whoever
+	// turns it on included: they show it does by signing in with it first.
+	if entry.On() && conn.Enforce && (prev == nil || !prev.Enforce) {
+		me, _ := c.userEntity.First(`"id" = ?`, dto.Ctx.UserID)
+		if me == nil {
+			return response.Forbidden(title, "only company admins can manage single sign-on")
+		}
+		if slices.Contains(domains, sso.EmailDomain(me.Email)) && !c.cameThrough(sessionOf(dto.Ctx), dto.Ctx.WorkspaceID) {
+			return response.ErrorCode(title, "save it without requiring it, sign in with it once yourself, then require it", 409, "sso_try_first")
 		}
 	}
 
@@ -851,7 +1006,7 @@ func (c *AuthController) SsoPutConnection(dto *SsoConnectionDto) types.Output {
 			return response.BadRequest(title, "a client secret is required")
 		}
 	}
-	if err := c.ssoStore.Save(ctx, conn); err != nil {
+	if err := c.ssoStore.Save(sso.WithActor(ctx, dto.Ctx.UserID), conn); err != nil {
 		return response.InternalServerError(title, "could not save")
 	}
 	v := connectionView(conn)
@@ -871,7 +1026,7 @@ func (c *AuthController) SsoDeleteConnection(dto *SsoWorkspaceDto) types.Output 
 	if !c.ssoAdmin(dto.Ctx) {
 		return response.Forbidden(title, "only company admins can manage single sign-on")
 	}
-	if err := c.ssoStore.Delete(context.Background(), dto.Ctx.WorkspaceID); err != nil {
+	if err := c.ssoStore.Delete(sso.WithActor(context.Background(), dto.Ctx.UserID), dto.Ctx.WorkspaceID); err != nil {
 		return response.InternalServerError(title, "could not remove")
 	}
 	return response.Success(map[string]any{"configured": false}, title, "removed", nil)
@@ -928,5 +1083,8 @@ func (c *AuthController) SsoRecoveryVerify(dto *SsoRecoveryDto) types.Output {
 // address whose company requires SSO.
 func (c *AuthController) ssoEnforcedResponse(pref map[string]any) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, pref)
+	if entry.On() {
+		return response.ErrorCode(title, "this organization requires single sign-on; use \"Sign in with SSO\"", 403, entry.ReasonSSO)
+	}
 	return response.Forbidden(title, "your company requires single sign-on; use \"Sign in with SSO\"")
 }

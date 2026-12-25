@@ -103,6 +103,8 @@ var Migrations = []sql.Migration{
 	// Roles held over a unit, built-in role keys, host-defined unit kinds (org.SetRules).
 	&migrations.IdentityScopedRoles{},
 	&migrations.IdentityInvitationRoles{},
+	// Which workspace a session is for (pkg/entry).
+	&migrations.SessionEntry{},
 }
 
 type AppModule struct{}

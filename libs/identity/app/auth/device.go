@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/pushtoken"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
 	"os"
@@ -71,7 +72,14 @@ func withDeviceCookie(out types.Output, deviceID string) types.Output {
 // if that device exists: an id that matches nothing is ignored and a new device
 // is made, so a forged cookie cannot be used to attach sessions to someone else's
 // device, or to read a device that was never issued.
-func (c *AuthController) bootstrapDevice(userId, clientId, userAgent, wantDevice string) (deviceID, sessionID string) {
+//
+// origin, when given, is how the sign-in was made when it was not the person's own password or
+// code; a caller giving one must refuse the sign-in when no session comes back.
+func (c *AuthController) bootstrapDevice(userId, clientId, userAgent, wantDevice string, origin ...signInOrigin) (deviceID, sessionID string) {
+	var from signInOrigin
+	if len(origin) > 0 {
+		from = origin[0]
+	}
 	if c.deviceEntity == nil || c.deviceSessionEntity == nil {
 		return "", ""
 	}
@@ -97,14 +105,18 @@ func (c *AuthController) bootstrapDevice(userId, clientId, userAgent, wantDevice
 		cp = &client
 	}
 	if existing, _ := c.deviceSessionEntity.First(`"device_id" = ? AND "user_id" = ?`, dev.Id, userId); existing != nil {
-		// signing in again renews the session (and its updated time, which orders the list)
-		_, _ = c.deviceSessionEntity.Update(&identitydevicesession.DeviceSession{ExpiresAt: &exp, ClientId: cp}, `"id" = ?`, existing.Id)
-		c.linkSSOSession(existing.Id, nil) // a single sign-on sign-in links it again
-		// a new sign-in starts with no second step recorded; one that has it records it next
-		_ = c.auth.MarkSession(existing.Id, "", time.Time{})
+		// signing in again renews the session (and its updated time, which orders the list); it
+		// starts with no second step recorded, and one that has it records it next
+		if err := c.renewSession(existing.Id, cp, exp, from); err != nil {
+			return dev.Id, ""
+		}
 		return dev.Id, existing.Id
 	}
-	sess := &identitydevicesession.DeviceSession{DeviceId: dev.Id, UserId: userId, Token: utils.Reference("SES", 32), ExpiresAt: &exp, ClientId: cp}
+	sess := &identitydevicesession.DeviceSession{DeviceId: dev.Id, UserId: userId, Token: utils.Reference("SES", 32), ExpiresAt: &exp, ClientId: cp,
+		BoundWorkspaceId: from.Bound, SsoWorkspaceId: from.SSO}
+	if from.SAML != nil {
+		sess.SsoConnectionId, sess.SsoNameId, sess.SsoSessionIndex = from.SAML.ConnectionID, from.SAML.NameID, from.SAML.SessionIndex
+	}
 	if err := c.deviceSessionEntity.Insert(sess); err != nil {
 		return dev.Id, ""
 	}
@@ -175,7 +187,7 @@ func (c *AuthController) Sessions(dto *SessionsDto) types.Output {
 			updated: stamp(row.UpdatedAt),
 			out: map[string]any{
 				"id": row.Id, "deviceId": row.DeviceId, "userId": row.UserId, "clientId": clientID,
-				"updatedAt": row.UpdatedAt, "user": c.sessionUser(u, clientID, row.Id),
+				"updatedAt": row.UpdatedAt, "user": c.sessionUser(u, clientID, row.Id, dto.Site),
 			},
 		})
 	}
@@ -192,11 +204,21 @@ func (c *AuthController) Sessions(dto *SessionsDto) types.Output {
 // roles and permissions in the first workspace.
 //
 // sid is the device session the tokens belong to ("" for none): signing it out ends them.
-func (c *AuthController) sessionUser(u *identityuser.User, clientID, sid string) map[string]any {
+//
+// Under the host's rules (pkg/entry) the workspace whose address this is comes first, and those
+// the session may not open are listed apart (`gated`, each with its reason) with no token.
+func (c *AuthController) sessionUser(u *identityuser.User, clientID, sid string, site entry.Site) map[string]any {
 	user := maskUser(u)
 	var links []any
 	firstWorkspace := ""
-	for _, w := range c.workspacesForUser(u.Id, clientID) {
+	gated := []any{}
+	for _, w := range siteFirst(c.workspacesForUser(u.Id, clientID), site) {
+		if reason, ok := c.mayOpen(u, w.Id, sid); !ok {
+			if reason != entry.ReasonBound {
+				gated = append(gated, map[string]any{"workspaceId": w.Id, "name": w.Name, "reason": reason})
+			}
+			continue
+		}
 		if firstWorkspace == "" {
 			firstWorkspace = w.Id
 		}
@@ -223,6 +245,9 @@ func (c *AuthController) sessionUser(u *identityuser.User, clientID, sid string)
 		links = []any{}
 	}
 	user["workspaces"] = links
+	if entry.On() {
+		user["gated"] = gated
+	}
 	user["attributes"] = c.attributesForUser(u.Id)
 	if c.mfa != nil {
 		on, _ := c.mfa.Enrolled(context.Background(), u.Id)
@@ -253,8 +278,8 @@ func (c *AuthController) sessionUser(u *identityuser.User, clientID, sid string)
 // permissions, and a token for the first workspace). The shell's USER_LOGIN effect takes this
 // response whole and reads `id` and `workspaces[].workspace.token` from it; without them it signs
 // in with no token and the next request is refused.
-func (c *AuthController) sessionPayload(u *identityuser.User, clientID, sid string, base map[string]any) map[string]any {
-	for k, v := range c.sessionUser(u, clientID, sid) {
+func (c *AuthController) sessionPayload(u *identityuser.User, clientID, sid string, site entry.Site, base map[string]any) map[string]any {
+	for k, v := range c.sessionUser(u, clientID, sid, site) {
 		base[k] = v
 	}
 	return base
@@ -302,6 +327,17 @@ func (c *AuthController) Logout(dto *LogoutDto) types.Output {
 	who := dto.UserId // whose push tokens a device sign-out takes ("" = every account on the device)
 	var where string
 	var args []any
+	// A session that opens one workspace only may end itself, not the account's other sessions.
+	if boundTo(dto.Ctx) != "" && !fromCookie {
+		row, _ := c.deviceSessionEntity.First(`"id" = ? AND "user_id" = ?`, sessionOf(dto.Ctx), dto.Ctx.UserID)
+		if row == nil || (device != "" && device != row.DeviceId) || (dto.UserId != "" && dto.UserId != dto.Ctx.UserID) {
+			return unauthorized()
+		}
+		if err := c.endSessions(dto.Ctx.UserID, []identitydevicesession.DeviceSession{*row}); err != nil {
+			return response.InternalServerError(title, "could not sign you out")
+		}
+		return response.Success(map[string]any{"deviceId": row.DeviceId}, title, c.lang.Translate("apps.identity.app.post.logout.success", nil, pref), nil)
+	}
 	switch {
 	case device == "" && dto.UserId != "":
 		// that account on every device: only the verified account itself
@@ -333,7 +369,7 @@ func (c *AuthController) Logout(dto *LogoutDto) types.Output {
 			if rows, err := c.deviceSessionEntity.Find(0, 0, where+` AND "sso_connection_id" <> ''`, args...); err == nil {
 				for _, r := range rows {
 					if dto.Ctx.UserID == "" || r.UserId == dto.Ctx.UserID {
-						if u := c.samlLogoutStart(r.SsoConnectionId, r.SsoNameId, r.SsoSessionIndex); u != "" {
+						if u := c.samlLogoutStart(r.SsoConnectionId, r.SsoNameId, r.SsoSessionIndex, dto.Site.Origin); u != "" {
 							logoutURL = u
 							break
 						}

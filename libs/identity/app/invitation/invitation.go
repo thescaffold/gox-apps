@@ -37,7 +37,7 @@ var ROUTES = router.ForRoutes(
 	router.Delete("/org/invitations/:id", []any{InvitationController{}, "Revoke"}, auth.RequireUser()...),
 	router.Post("/org/invitations/link", []any{InvitationController{}, "Link"}, auth.RequireUser()...),
 	router.Get("/invitations/:token", []any{InvitationController{}, "Look"}),
-	router.Post("/invitations/:token/accept", []any{InvitationController{}, "Accept"}, auth.RequireUser()...),
+	router.Post("/invitations/:token/accept", []any{InvitationController{}, "Accept"}, auth.RequireOwnSignIn()...),
 )
 
 // InvitationModule mounts the routes.

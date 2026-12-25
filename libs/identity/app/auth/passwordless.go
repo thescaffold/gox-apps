@@ -8,8 +8,8 @@ import (
 	"github.com/google/uuid"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	identityworkspace "github.com/thescaffold/gox-apps/libs/identity/app/workspace"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
-	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -21,6 +21,7 @@ import (
 // OtpRequestDto carries POST /otp.
 type OtpRequestDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
+	Site     entry.Site        `context:"site"`
 	Ref      string            `json:"ref"      binding:"required"` // email or phone
 	ClientId string            `json:"clientId" binding:"required"`
 	// A solved POST /pow/challenge, asked for when IDENTITY_POW_REQUIRED is on.
@@ -31,6 +32,7 @@ type OtpRequestDto struct {
 // OtpVerifyDto carries POST /otp/verify.
 type OtpVerifyDto struct {
 	Ctx       ntxctx.NTXContext `context:"ntx"`
+	Site      entry.Site        `context:"site"`
 	Ref       string            `json:"ref"       binding:"required"`
 	Code      string            `json:"code"      binding:"required"`
 	ClientId  string            `json:"clientId"  binding:"required"`
@@ -55,7 +57,7 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 	if err != nil {
 		return response.BadRequest(title, err.Error())
 	}
-	if sso.Enforced(context.Background(), ref) {
+	if c.ssoRequired(ref, dto.Site) {
 		return c.ssoEnforcedResponse(dto.Ctx.Preference)
 	}
 	if out := c.limitAddress(context.Background(), "otp-send", dto.Ctx, limitSend, title); out != nil {
@@ -108,7 +110,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	if nerr != nil {
 		return response.BadRequest(title, nerr.Error())
 	}
-	if sso.Enforced(context.Background(), ref) {
+	if c.ssoRequired(ref, dto.Site) {
 		return c.ssoEnforcedResponse(pref)
 	}
 	if out := c.limitAddress(context.Background(), "otp-answer", dto.Ctx, limitAnswer, title); out != nil {
@@ -163,15 +165,8 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		c.reopen(u.Id) // signing in during a deletion grace period keeps the account
 	}
 
-	workspaces := c.workspacesForUser(u.Id, dto.ClientId)
-	if isNew && ws != nil && len(workspaces) == 0 {
-		workspaces = []identityworkspace.Workspace{*ws}
-	}
-	workspaceID := ""
-	if len(workspaces) > 0 {
-		workspaceID = workspaces[0].Id
-	}
 	deviceID, sessionID := c.bootstrapDevice(u.Id, dto.ClientId, dto.UserAgent, cookieValue(dto.Cookie, DeviceCookie))
+	workspaceID := c.startWorkspace(u, dto.ClientId, sessionID, dto.Site)
 	access, refresh, err := c.auth.IssueTokens(u, dto.ClientId, workspaceID, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, err.Error())
@@ -180,7 +175,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	// what the browser re-mints its token from (GET sessions), and it hands out the
 	// workspace's token once the person creates or joins one.
 	c.logDeviceLogin(deviceID, sessionID, dto.Ctx)
-	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionID, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionID, dto.Site, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,

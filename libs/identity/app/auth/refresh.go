@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+
 	"github.com/awesome-goose/goose/types"
 	identitypkg "github.com/thescaffold/gox-apps/libs/identity/pkg"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
@@ -60,6 +62,16 @@ func (c *AuthController) Refresh(dto *RefreshDto) types.Output {
 		}
 	}
 
+	sid, _ := claims["sid"].(string) // the device session it belongs to, kept (V0-15)
+	// The workspace may ask more of the session now than when it signed in (pkg/entry): say so,
+	// before the token is spent.
+	if err := c.auth.MayOpen(context.Background(), u, workspaceID, sid); err != nil {
+		if out, ok := refused(title, err); ok {
+			return out
+		}
+		return response.InternalServerError(title, "could not sign you in")
+	}
+
 	// With IDENTITY_REFRESH_ROTATION the token is spent and a new one answered;
 	// a spent one coming back ends its whole sign-in.
 	next := ""
@@ -68,7 +80,6 @@ func (c *AuthController) Refresh(dto *RefreshDto) types.Output {
 			return refuse()
 		}
 	}
-	sid, _ := claims["sid"].(string) // the device session it belongs to, kept (V0-15)
 	access, err := c.auth.IssueAccessToken(u, clientID, workspaceID, sid)
 	if err != nil {
 		return response.InternalServerError(title, "could not sign you in")

@@ -7,6 +7,7 @@ import (
 	"github.com/awesome-goose/goose/types"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/account"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
@@ -37,6 +38,7 @@ func (c *AuthController) initialPasswordStep(u *identityuser.User, clientID stri
 // InitialSecretDto carries POST /secret/initial.
 type InitialSecretDto struct {
 	Ctx       ntxctx.NTXContext `context:"ntx"`
+	Site      entry.Site        `context:"site"`
 	Ticket    string            `json:"changeTicket" binding:"required"`
 	Secret    string            `json:"secret"       binding:"required"`
 	UserAgent string            `json:"userAgent"`
@@ -81,18 +83,14 @@ func (c *AuthController) InitialSecret(dto *InitialSecretDto) types.Output {
 	if out, stop := c.secondStep(u, clientID, dto.UserAgent, pref); stop {
 		return out
 	}
-	workspaces := c.workspacesForUser(u.Id, clientID)
-	workspaceID := ""
-	if len(workspaces) > 0 {
-		workspaceID = workspaces[0].Id
-	}
 	deviceID, sessionID := c.bootstrapDevice(u.Id, clientID, dto.UserAgent, cookieValue(dto.Cookie, DeviceCookie))
+	workspaceID := c.startWorkspace(u, clientID, sessionID, dto.Site)
 	access, refresh, err := c.auth.IssueTokens(u, clientID, workspaceID, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, c.lang.Translate("apps.identity.app.post.login.error.invalid-request", nil, pref))
 	}
 	c.logDeviceLogin(deviceID, sessionID, dto.Ctx)
-	return withDeviceCookie(response.Success(c.sessionPayload(u, clientID, sessionID, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(u, clientID, sessionID, dto.Site, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,

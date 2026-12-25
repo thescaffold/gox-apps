@@ -143,28 +143,148 @@ func (s *Store) Enforced(ctx context.Context, email string) bool {
 	return !s.recoveryGranted(ctx, email)
 }
 
+// OwnedDomains are the connection's domains its workspace still owns
+// (Directory.OwnsDomain): a domain claimed when the connection was saved and
+// since lost is nobody's to sign people in with.
+func OwnedDomains(ctx context.Context, c *Connection) ([]string, error) {
+	dir := CurrentDirectory()
+	if dir == nil {
+		return nil, nil
+	}
+	var out []string
+	for _, d := range c.Domains() {
+		ok, err := dir.OwnsDomain(ctx, c.WorkspaceID, d)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// OwnerForEmail is ForEmail among the workspaces that own the email's domain now.
+func (s *Store) OwnerForEmail(ctx context.Context, email string) (*Connection, error) {
+	dom := EmailDomain(email)
+	if dom == "" {
+		return nil, ErrNotFound
+	}
+	want, _ := json.Marshal([]string{dom})
+	var all []Connection
+	if err := s.DB.WithContext(ctx).Where("domains @> ?::jsonb", string(want)).Order("created_at").Find(&all).Error; err != nil {
+		return nil, err
+	}
+	dir := CurrentDirectory()
+	if dir == nil {
+		return nil, ErrNotFound
+	}
+	for i := range all {
+		ok, err := dir.OwnsDomain(ctx, all[i].WorkspaceID, dom)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return &all[i], nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+// EnforcedIn: see the package's EnforcedIn.
+func (s *Store) EnforcedIn(ctx context.Context, workspaceID, email string) (bool, error) {
+	c, err := s.ForWorkspace(ctx, workspaceID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !c.Enforce {
+		return false, nil
+	}
+	owned, err := OwnedDomains(ctx, c)
+	if err != nil {
+		return false, err
+	}
+	dom := EmailDomain(email)
+	for _, d := range owned {
+		if d == dom {
+			return !s.recoveryGranted(ctx, email), nil
+		}
+	}
+	return false, nil
+}
+
+// Change is an edit of a workspace's connection, for SetObserver.
+type Change struct {
+	Action      string // sso.connection.save, sso.connection.delete, sso.key.stage, sso.key.activate, sso.key.cancel
+	WorkspaceID string
+	ActorID     string // WithActor
+	Protocol    string
+	Issuer      string
+	Domains     []string
+	Enforce     bool
+}
+
+var observer func(ctx context.Context, tx *gorm.DB, c Change) error
+
+// SetObserver registers the host's recorder of changes (an audit log). It runs
+// in the change's transaction: its error undoes the change.
+func SetObserver(f func(ctx context.Context, tx *gorm.DB, c Change) error) { observer = f }
+
+type actorKey struct{}
+
+// WithActor puts who makes a change on ctx, for the observer.
+func WithActor(ctx context.Context, userID string) context.Context {
+	return context.WithValue(ctx, actorKey{}, userID)
+}
+
+func changed(ctx context.Context, tx *gorm.DB, c Change) error {
+	if observer == nil {
+		return nil
+	}
+	c.ActorID, _ = ctx.Value(actorKey{}).(string)
+	return observer(ctx, tx, c)
+}
+
 // Save inserts or replaces a workspace's connection.
 func (s *Store) Save(ctx context.Context, c *Connection) error {
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := save(tx, c); err != nil {
+			return err
+		}
+		return changed(ctx, tx, Change{Action: "sso.connection.save", WorkspaceID: c.WorkspaceID, Protocol: c.Protocol, Issuer: c.Issuer, Domains: c.Domains(), Enforce: c.Enforce})
+	})
+}
+
+func save(tx *gorm.DB, c *Connection) error {
 	var existing Connection
-	err := s.DB.WithContext(ctx).Where("workspace_id = ?", c.WorkspaceID).Take(&existing).Error
+	err := tx.Where("workspace_id = ?", c.WorkspaceID).Take(&existing).Error
 	now := time.Now().UTC()
 	if c.Protocol == "" {
 		c.Protocol = ProtocolOIDC
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.ID, c.CreatedAt, c.UpdatedAt = uuid.NewString(), now, now
-		return s.DB.WithContext(ctx).Create(c).Error
+		return tx.Create(c).Error
 	}
 	if err != nil {
 		return err
 	}
 	c.ID, c.CreatedAt, c.UpdatedAt = existing.ID, existing.CreatedAt, now
-	return s.DB.WithContext(ctx).Save(c).Error
+	return tx.Save(c).Error
 }
 
 // Delete removes a workspace's connection (and with it any enforcement).
 func (s *Store) Delete(ctx context.Context, workspaceID string) error {
-	return s.DB.WithContext(ctx).Where("workspace_id = ?", workspaceID).Delete(&Connection{}).Error
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Where("workspace_id = ?", workspaceID).Delete(&Connection{})
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		return changed(ctx, tx, Change{Action: "sso.connection.delete", WorkspaceID: workspaceID})
+	})
 }
 
 // SPKeys is a workspace's SAML service-provider signing key (V4-03): the current
@@ -209,29 +329,45 @@ func (s *Store) CreateSPKeys(ctx context.Context, k *SPKeys) (*SPKeys, error) {
 
 // StageSPKey records the next key (replacing one staged and not activated).
 func (s *Store) StageSPKey(ctx context.Context, workspaceID, keySealed, cert string) error {
-	res := s.DB.WithContext(ctx).Exec(`UPDATE "IdentitySsoSpKeys" SET "next_key_sealed" = ?, "next_cert" = ?, "updated_at" = ? WHERE "workspace_id" = ?`,
-		keySealed, cert, time.Now().UTC(), workspaceID)
-	if res.Error == nil && res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return res.Error
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Exec(`UPDATE "IdentitySsoSpKeys" SET "next_key_sealed" = ?, "next_cert" = ?, "updated_at" = ? WHERE "workspace_id" = ?`,
+			keySealed, cert, time.Now().UTC(), workspaceID)
+		if res.Error == nil && res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		if res.Error != nil {
+			return res.Error
+		}
+		return changed(ctx, tx, Change{Action: "sso.key.stage", WorkspaceID: workspaceID})
+	})
 }
 
 // ActivateSPKey makes the staged key the one that signs; the old one is dropped.
 func (s *Store) ActivateSPKey(ctx context.Context, workspaceID string) error {
-	now := time.Now().UTC()
-	res := s.DB.WithContext(ctx).Exec(`UPDATE "IdentitySsoSpKeys" SET "key_sealed" = "next_key_sealed", "cert" = "next_cert",
-		"next_key_sealed" = '', "next_cert" = '', "rotated_at" = ?, "updated_at" = ? WHERE "workspace_id" = ? AND "next_cert" <> ''`, now, now, workspaceID)
-	if res.Error == nil && res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return res.Error
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		res := tx.Exec(`UPDATE "IdentitySsoSpKeys" SET "key_sealed" = "next_key_sealed", "cert" = "next_cert",
+			"next_key_sealed" = '', "next_cert" = '', "rotated_at" = ?, "updated_at" = ? WHERE "workspace_id" = ? AND "next_cert" <> ''`, now, now, workspaceID)
+		if res.Error == nil && res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		if res.Error != nil {
+			return res.Error
+		}
+		return changed(ctx, tx, Change{Action: "sso.key.activate", WorkspaceID: workspaceID})
+	})
 }
 
 // DropNextSPKey discards a staged key.
 func (s *Store) DropNextSPKey(ctx context.Context, workspaceID string) error {
-	return s.DB.WithContext(ctx).Exec(`UPDATE "IdentitySsoSpKeys" SET "next_key_sealed" = '', "next_cert" = '', "updated_at" = ? WHERE "workspace_id" = ?`,
-		time.Now().UTC(), workspaceID).Error
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Exec(`UPDATE "IdentitySsoSpKeys" SET "next_key_sealed" = '', "next_cert" = '', "updated_at" = ? WHERE "workspace_id" = ?`,
+			time.Now().UTC(), workspaceID)
+		if res.Error != nil {
+			return res.Error
+		}
+		return changed(ctx, tx, Change{Action: "sso.key.cancel", WorkspaceID: workspaceID})
+	})
 }
 
 // ReplayCache records the SAML assertions a connection accepts, so that each

@@ -521,7 +521,7 @@ func (s *Service) Accept(ctx context.Context, token, userID, email string) (stri
 // invitation sent from one client and accepted in another). With clientID ""
 // the invitation's client is used.
 func (s *Service) AcceptAs(ctx context.Context, token, userID, email, clientID string) (string, error) {
-	return s.accept(ctx, token, clientID, func(_ *gorm.DB, inv Invitation) (string, error) {
+	return s.accept(ctx, s.byToken(token), clientID, func(_ *gorm.DB, inv Invitation) (string, error) {
 		if inv.Kind == KindEmail && !strings.EqualFold(strings.TrimSpace(email), inv.Email) {
 			return "", ErrWrongPerson
 		}
@@ -533,7 +533,7 @@ func (s *Service) AcceptAs(ctx context.Context, token, userID, email, clientID s
 // invited address and returns its id, inside the accepting transaction, so there is an account if
 // and only if it joined. The token proves the address: it was sent there and is kept only as a hash.
 func (s *Service) AcceptNew(ctx context.Context, token, clientID string, create func(tx *gorm.DB, email string) (string, error)) (string, error) {
-	return s.accept(ctx, token, clientID, func(tx *gorm.DB, inv Invitation) (string, error) {
+	return s.accept(ctx, s.byToken(token), clientID, func(tx *gorm.DB, inv Invitation) (string, error) {
 		if inv.Kind != KindEmail {
 			return "", ErrNeedsAccount
 		}
@@ -548,14 +548,55 @@ func (s *Service) AcceptNew(ctx context.Context, token, clientID string, create 
 	})
 }
 
-func (s *Service) accept(ctx context.Context, token, clientID string, who func(tx *gorm.DB, inv Invitation) (string, error)) (string, error) {
+// finder reads and locks the invitation being accepted, or says why it cannot be.
+type finder func(ctx context.Context, tx *gorm.DB) (Invitation, error)
+
+func (s *Service) byToken(token string) finder {
+	return func(ctx context.Context, tx *gorm.DB) (Invitation, error) { return s.find(ctx, tx, token, true) }
+}
+
+// OpenFor reports whether email has an open invitation to ws (an address-bound one: a shareable
+// link invites nobody in particular).
+func (s *Service) OpenFor(ctx context.Context, ws, email string) (bool, error) {
+	_, err := s.openFor(ws, email, false)(ctx, s.DB)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Service) openFor(ws, email string, lock bool) finder {
+	return func(ctx context.Context, tx *gorm.DB) (Invitation, error) {
+		var inv Invitation
+		q := tx.WithContext(ctx).Where(`"workspace_id" = ? AND "kind" = ? AND lower("email") = lower(?) AND "accepted_at" IS NULL AND "revoked_at" IS NULL AND "expires_at" > ?`,
+			ws, KindEmail, strings.TrimSpace(email), s.now()).Order(`"created_at" DESC`)
+		if lock {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		err := q.Take(&inv).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return Invitation{}, ErrNotFound
+		}
+		return inv, err
+	}
+}
+
+// AcceptFor accepts email's open invitation to ws for userID, without its token: for a host that
+// has proven the address another way (the workspace's own single sign-on). ErrNotFound when there
+// is none.
+func (s *Service) AcceptFor(ctx context.Context, ws, userID, email, clientID string) error {
+	_, err := s.accept(ctx, s.openFor(ws, email, true), clientID, func(*gorm.DB, Invitation) (string, error) { return userID, nil })
+	return err
+}
+
+func (s *Service) accept(ctx context.Context, find finder, clientID string, who func(tx *gorm.DB, inv Invitation) (string, error)) (string, error) {
 	var ws, userID string
 	var accepted Invitation
 	var skipped []RoleGrant
 	var done []func()
 	joined := false
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		inv, err := s.find(ctx, tx, token, true)
+		inv, err := find(ctx, tx)
 		if err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/awesome-goose/goose/types"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
 	coreauth "github.com/thescaffold/gox-packages/libs/core/auth"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
@@ -53,6 +54,10 @@ func (m *claimsToContext) Handle(ctx types.Context) error {
 		// The device session the token belongs to (V0-15): "this session" in Account › Sessions.
 		if v, ok := claims["sid"].(string); ok && v != "" {
 			ntx.User = utils.KeyValue{"sid": v}
+			// The one workspace the session opens (pkg/entry).
+			if b, _ := claims["bound"].(string); b != "" {
+				ntx.User["bound"] = b
+			}
 		}
 	}
 	ntx.IP = ntxctx.ClientIP(ctx)
@@ -69,7 +74,12 @@ func sessionOf(ntx ntxctx.NTXContext) string {
 // requestInfo gives a public route the request's own facts (the client's address) in its
 // NTXContext, nothing from headers a client could forge (ntxctx.RequestInfo): sign-ins record
 // where a session was opened.
-func requestInfo() []types.Middleware { return []types.Middleware{&ntxctx.RequestInfo{}} }
+//
+// It also finds the workspace whose address the request came to (entry.Site), for hosts that
+// have such addresses.
+func requestInfo() []types.Middleware {
+	return []types.Middleware{&ntxctx.RequestInfo{}, &entry.FindSite{}}
+}
 
 // RequireUser is requireUser for routes outside this package (the keys routes).
 func RequireUser() []types.Middleware { return requireUser() }
@@ -109,6 +119,9 @@ func (m *optionalClaimsToContext) Handle(ctx types.Context) error {
 				}
 				if v, ok := claims["sid"].(string); ok && v != "" {
 					ntx.User = utils.KeyValue{"sid": v}
+					if b, _ := claims["bound"].(string); b != "" {
+						ntx.User["bound"] = b
+					}
 				}
 			}
 		}
@@ -119,5 +132,5 @@ func (m *optionalClaimsToContext) Handle(ctx types.Context) error {
 
 // optionalUser is requireUser's lenient sibling (see optionalClaimsToContext).
 func optionalUser() []types.Middleware {
-	return []types.Middleware{&optionalClaimsToContext{}}
+	return []types.Middleware{&optionalClaimsToContext{}, &entry.FindSite{}}
 }

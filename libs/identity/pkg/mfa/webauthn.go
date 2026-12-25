@@ -139,7 +139,7 @@ func (s *Service) BeginKey(ctx context.Context, userID, name, display string) (j
 	if err != nil {
 		return nil, "", err
 	}
-	tok, _, err := s.open(ctx, PurposeRegister, userID, "", "", raw)
+	tok, _, err := s.open(ctx, PurposeRegister, userID, "", "", raw, "")
 	if err != nil {
 		return nil, "", err
 	}

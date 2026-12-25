@@ -209,7 +209,7 @@ func (c *AuthController) Initiate(dto *InitiateDto) types.Output {
 	if out := c.limitAddress(context.Background(), "sign-up", dto.Ctx, limitSignUp, title); out != nil {
 		return out
 	}
-	if sso.Enforced(context.Background(), dto.Ref) {
+	if c.ssoRequired(dto.Ref, dto.Site) {
 		return c.ssoEnforcedResponse(pref)
 	}
 	if existing, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, dto.Ref, dto.Ref); existing != nil {
@@ -363,7 +363,7 @@ func (c *AuthController) Secret(dto *SecretDto) types.Output {
 	// the new account is signed in on this browser: open its device session too,
 	// with or without a workspace (one created later is handed out from it)
 	c.logDeviceLogin(deviceId, sessionId, dto.Ctx)
-	return withDeviceCookie(response.Success(c.sessionPayload(newUser, entry.ClientId, sessionId, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(newUser, entry.ClientId, sessionId, dto.Site, map[string]any{
 		"user":         maskUser(newUser),
 		"accessToken":  access,
 		"refreshToken": refresh,
@@ -386,7 +386,7 @@ func (c *AuthController) Login(dto *LoginDto) types.Output {
 	if out, bad := needClient(title, dto.ClientId); bad {
 		return out
 	}
-	if sso.Enforced(context.Background(), dto.Ref) {
+	if c.ssoRequired(dto.Ref, dto.Site) {
 		return c.ssoEnforcedResponse(pref)
 	}
 	ctx := context.Background()
@@ -431,13 +431,9 @@ func (c *AuthController) Login(dto *LoginDto) types.Output {
 	// once the client has shown them the `workspaces` list this response
 	// carries — Login itself never accepts a client-requested workspaceId,
 	// so there's nothing here to re-verify against UCW membership.
-	workspaces := c.workspacesForUser(u.Id, dto.ClientId)
-	workspaceId := ""
-	if len(workspaces) > 0 {
-		workspaceId = workspaces[0].Id
-	}
 
 	deviceId, sessionId := c.bootstrapDevice(u.Id, dto.ClientId, dto.UserAgent, cookieValue(dto.Cookie, DeviceCookie))
+	workspaceId := c.startWorkspace(u, dto.ClientId, sessionId, dto.Site)
 	access, refresh, err := c.auth.IssueTokens(u, dto.ClientId, workspaceId, sessionId)
 	if err != nil {
 		return response.Unauthorized(title,
@@ -449,7 +445,7 @@ func (c *AuthController) Login(dto *LoginDto) types.Output {
 	// workspace's token once the person creates or joins one.
 	c.logDeviceLogin(deviceId, sessionId, dto.Ctx)
 
-	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionId, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionId, dto.Site, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,
@@ -490,6 +486,9 @@ func (c *AuthController) SwitchWorkspace(dto *SwitchWorkspaceDto) types.Output {
 
 	access, refresh, err := c.auth.IssueTokens(u, dto.Ctx.ClientID, dto.WorkspaceId, sessionOf(dto.Ctx))
 	if err != nil {
+		if out, ok := refused(title, err); ok {
+			return out
+		}
 		return response.InternalServerError(title, err.Error())
 	}
 

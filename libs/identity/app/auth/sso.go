@@ -99,6 +99,8 @@ type ssoResult struct {
 	Origin      string `json:"o,omitempty"`
 	Challenge   string `json:"h,omitempty"`
 	WorkspaceID string `json:"w,omitempty"`
+	// Proof is the settings the sign-in was made with (sso.Connection.Fingerprint).
+	Proof string `json:"p,omitempty"`
 }
 
 // ssoSession is a SAML session as the IdP knows it.
@@ -687,7 +689,7 @@ func (c *AuthController) ssoAdmit(ctx context.Context, conn *sso.Connection, st 
 	if err != nil {
 		return st.fail("error")
 	}
-	res := ssoResult{UserID: u.Id, ClientID: st.ClientID, IsNew: isNew, Origin: st.Origin, Challenge: st.Challenge, WorkspaceID: conn.WorkspaceID}
+	res := ssoResult{UserID: u.Id, ClientID: st.ClientID, IsNew: isNew, Origin: st.Origin, Challenge: st.Challenge, WorkspaceID: conn.WorkspaceID, Proof: conn.Fingerprint()}
 	if conn.SAML() && claims.Subject != "" {
 		res.SAML = &ssoSession{ConnectionID: conn.ID, NameID: claims.Subject, SessionIndex: claims.SessionIndex}
 	}
@@ -718,7 +720,7 @@ func (c *AuthController) SsoExchange(dto *SsoExchangeDto) types.Output {
 			return response.Unauthorized(title, "the sign-in link has expired")
 		}
 		// The provider speaks for its own workspace: the session opens that one and no other.
-		from.Bound, from.SSO = res.WorkspaceID, res.WorkspaceID
+		from.Bound, from.SSO, from.Proof = res.WorkspaceID, res.WorkspaceID, res.Proof
 	}
 	u, _ := c.userEntity.First(`"id" = ?`, res.UserID)
 	if u == nil {
@@ -763,17 +765,18 @@ func (c *AuthController) ssoAdmin(ntx ntxctx.NTXContext) bool {
 	return err == nil && ok
 }
 
-// spView is what the console shows an admin to register with an IdP: the
-// OpenID redirect URI and the workspace's SAML service provider.
-// cameThrough reports whether device session sid was made by the workspace's single sign-on.
-func (c *AuthController) cameThrough(sid, workspaceID string) bool {
+// cameThrough reports whether device session sid was made by the workspace's single sign-on with
+// conn's settings: a sign-in with others says nothing about these.
+func (c *AuthController) cameThrough(sid string, conn *sso.Connection) bool {
 	if sid == "" || c.deviceSessionEntity == nil {
 		return false
 	}
-	row, _ := c.deviceSessionEntity.First(`"id" = ? AND "sso_workspace_id" = ?`, sid, workspaceID)
+	row, _ := c.deviceSessionEntity.First(`"id" = ? AND "sso_workspace_id" = ? AND "sso_proof" = ?`, sid, conn.WorkspaceID, conn.Fingerprint())
 	return row != nil
 }
 
+// spView is what the console shows an admin to register with an IdP: the
+// OpenID redirect URI and the workspace's SAML service provider.
 func spView(workspaceID string) map[string]any {
 	sp := samlSP(workspaceID)
 	return map[string]any{"redirectUri": ssoRedirectURI(), "spEntityId": sp.EntityID, "acsUrl": sp.ACSURL, "spMetadataUrl": sp.EntityID}
@@ -989,34 +992,38 @@ func (c *AuthController) SsoPutConnection(dto *SsoConnectionDto) types.Output {
 		}
 	}
 
-	// Requiring it shuts everyone at those domains out until it works, whoever
-	// turns it on included: they show it does by signing in with it first.
-	if entry.On() && conn.Enforce && (prev == nil || !prev.Enforce) {
-		me, _ := c.userEntity.First(`"id" = ?`, dto.Ctx.UserID)
-		if me == nil {
-			return response.Forbidden(title, "only company admins can manage single sign-on")
-		}
-		if slices.Contains(domains, sso.EmailDomain(me.Email)) && !c.cameThrough(sessionOf(dto.Ctx), dto.Ctx.WorkspaceID) {
-			return response.ErrorCode(title, "save it without requiring it, sign in with it once yourself, then require it", 409, "sso_try_first")
-		}
-	}
-
 	db, _ := json.Marshal(domains)
 	conn.DomainsJSON = db
 	if protocol == sso.ProtocolOIDC {
-		if dto.ClientSecret != "" {
+		if prev != nil && !prev.SAML() {
+			conn.SecretSealed = prev.SecretSealed
+		}
+		if stored, err := tokenstore.OpenProviderToken(conn.SecretSealed, key); dto.ClientSecret != "" && (err != nil || stored != dto.ClientSecret) {
 			sealed, err := tokenstore.SealProviderToken(dto.ClientSecret, key)
 			if err != nil {
 				return response.InternalServerError(title, "could not store the secret")
 			}
 			conn.SecretSealed = sealed
-		} else if prev != nil && !prev.SAML() {
-			conn.SecretSealed = prev.SecretSealed
 		}
 		if conn.SecretSealed == "" {
 			return response.BadRequest(title, "a client secret is required")
 		}
 	}
+	// Requiring it shuts everyone at those domains out until it works, whoever
+	// saves it included: they show it does by signing in with it first. That is
+	// asked again when what a sign-in depends on changes while it is required.
+	if entry.On() && conn.Enforce {
+		me, _ := c.userEntity.First(`"id" = ?`, dto.Ctx.UserID)
+		if me == nil {
+			return response.Forbidden(title, "only company admins can manage single sign-on")
+		}
+		mine := sso.EmailDomain(me.Email)
+		asItWas := prev != nil && prev.Enforce && slices.Contains(prev.Domains(), mine) && prev.Fingerprint() == conn.Fingerprint()
+		if slices.Contains(domains, mine) && !asItWas && !c.cameThrough(sessionOf(dto.Ctx), conn) {
+			return response.ErrorCode(title, "save it without requiring it, sign in with it once yourself, then require it", 409, "sso_try_first")
+		}
+	}
+
 	if err := c.ssoStore.Save(sso.WithActor(ctx, dto.Ctx.UserID), conn); err != nil {
 		return response.InternalServerError(title, "could not save")
 	}

@@ -24,6 +24,8 @@ type signInOrigin struct {
 	// Bound is the only workspace the session opens; SSO the one whose single sign-on made it.
 	Bound string `json:"b,omitempty"`
 	SSO   string `json:"s,omitempty"`
+	// Proof is the settings that single sign-on worked with (sso.Connection.Fingerprint).
+	Proof string `json:"p,omitempty"`
 	// SAML names the session to the identity provider, for single logout.
 	SAML *ssoSession `json:"l,omitempty"`
 	// Handed is the session it was handed over from (handoff.go).
@@ -56,8 +58,8 @@ func (c *AuthController) renewSession(id string, clientID *string, expires time.
 	}
 	return c.db.DB.Exec(`UPDATE "IdentityDeviceSessions" SET "expires_at" = ?, "client_id" = COALESCE(?, "client_id"), "updated_at" = ?,
 		"amr" = '', "auth_time" = NULL, "sso_connection_id" = ?, "sso_name_id" = ?, "sso_session_index" = ?,
-		"bound_workspace_id" = ?, "sso_workspace_id" = ?, "handed_from" = ? WHERE "id" = ?`,
-		expires, clientID, time.Now().UTC(), s.ConnectionID, s.NameID, s.SessionIndex, from.Bound, from.SSO, from.Handed, id).Error
+		"bound_workspace_id" = ?, "sso_workspace_id" = ?, "sso_proof" = ?, "handed_from" = ? WHERE "id" = ?`,
+		expires, clientID, time.Now().UTC(), s.ConnectionID, s.NameID, s.SessionIndex, from.Bound, from.SSO, from.Proof, from.Handed, id).Error
 }
 
 // mayOpen reports whether session sid may open workspaceID, and why not.

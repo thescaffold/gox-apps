@@ -27,6 +27,8 @@ type DeviceSession struct {
 	// (pkg/entry).
 	BoundWorkspaceId string `gorm:"column:bound_workspace_id;type:varchar(36);default:''" json:"-"`
 	SsoWorkspaceId   string `gorm:"column:sso_workspace_id;type:varchar(36);default:''"   json:"-"`
+	// SsoProof is the settings its connection worked with (sso.Connection.Fingerprint).
+	SsoProof string `gorm:"column:sso_proof;type:varchar(64);default:''" json:"-"`
 	// HandedFrom is the session at the workspace's own sign-in address this one came from, ""
 	// for none; it ends with that one (app/auth/handoff.go).
 	HandedFrom string `gorm:"column:handed_from;type:varchar(36);default:''" json:"-"`

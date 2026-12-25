@@ -202,7 +202,7 @@ func (c *AuthController) HandoffExchange(dto *HandoffExchangeDto) types.Output {
 		}
 		return response.InternalServerError(title, "could not check this sign-in")
 	}
-	origin := signInOrigin{Bound: h.WorkspaceID, SSO: from.SsoWorkspaceId, Handed: from.Id}
+	origin := signInOrigin{Bound: h.WorkspaceID, SSO: from.SsoWorkspaceId, Proof: from.SsoProof, Handed: from.Id}
 	if from.SsoConnectionId != "" {
 		origin.SAML = &ssoSession{ConnectionID: from.SsoConnectionId, NameID: from.SsoNameId, SessionIndex: from.SsoSessionIndex}
 	}

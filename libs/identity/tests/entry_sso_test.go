@@ -340,6 +340,14 @@ func TestEntry_RequiredSSOShutsTheWorkspaceNotTheAccount(t *testing.T) {
 	if rep := decode(t, w.r.ctl.EmailChangeStart(&auth.EmailChangeDto{Ctx: ctxFrom(t, before.data()["accessToken"]), Email: "me@elsewhere.test"})); rep.code != 409 {
 		t.Fatalf("changing the address: %d %v", rep.code, rep.body)
 	}
+	// Nor from a session asked for by another app, where they have no organization.
+	rogue := decode(t, w.r.ctl.Login(&auth.LoginDto{Site: apexSite, Ref: u.Email, Secret: testPassword, ClientId: "another-app"}))
+	if rogue.code != 200 {
+		t.Fatalf("a sign-in for another app: %d %v", rogue.code, rogue.body)
+	}
+	if rep := decode(t, w.r.ctl.EmailChangeStart(&auth.EmailChangeDto{Ctx: ctxFrom(t, rogue.data()["accessToken"]), Email: "me@elsewhere.test"})); rep.code != 409 || rep.body["code"] != "sso_enforced" {
+		t.Fatalf("changing the address from another app's session: %d %v", rep.code, rep.body)
+	}
 	if in := w.ssoSession(u); in.code != 200 || opens(in)[0] != w.ws {
 		t.Fatalf("single sign-on: %d", in.code)
 	}
@@ -376,6 +384,50 @@ func TestEntry_RequiringSSOOfYourselfNeedsAWorkingSignIn(t *testing.T) {
 	}
 	if rep := put(ctxFrom(t, w.ssoSession(u).data()["accessToken"]), true); rep.code != 200 || rep.data()["enforce"] != true {
 		t.Fatalf("requiring it once tried: %d %v", rep.code, rep.body)
+	}
+}
+
+// Once it is required, a change to what a sign-in depends on has to be shown to work again: with
+// passwords refused, a mistake would shut everyone out, whoever made it included.
+func TestEntry_ChangingRequiredSSONeedsAWorkingSignInAgain(t *testing.T) {
+	w := entryRig(t)
+	u, _ := w.worker("boss")
+	w.r.db.Exec(`UPDATE "IdentityUserClientWorkspaces" SET "status" = 'admin' WHERE "user_id" = ? AND "workspace_id" = ?`, u.Id, w.ws)
+	put := func(ctx ntxctx.NTXContext, client, secret string, enforce bool) reply {
+		return decode(t, w.r.ctl.SsoPutConnection(&auth.SsoConnectionDto{Ctx: ctx, Issuer: w.idp.srv.URL, OIDCClientID: client, ClientSecret: secret, Domains: []string{w.domain}, Enforce: enforce}))
+	}
+	w.connect(false)
+	in := ctxFrom(t, w.ssoSession(u).data()["accessToken"])
+	if rep := put(in, "oidc-client", "", true); rep.code != 200 {
+		t.Fatalf("requiring it once tried: %d %v", rep.code, rep.body)
+	}
+	for name, c := range map[string][2]string{"another client": {"typo", ""}, "another secret": {"oidc-client", "typo"}} {
+		if rep := put(in, c[0], c[1], true); rep.code != 409 || rep.body["code"] != "sso_try_first" {
+			t.Fatalf("%s, still required: %d %v", name, rep.code, rep.body)
+		}
+	}
+	// Nothing was saved, and saving it as it is asks for nothing, from any session.
+	if rep := w.ssoSession(u); rep.code != 200 {
+		t.Fatalf("after the refusals: %d", rep.code)
+	}
+	pw := ctxFrom(t, w.r.login(u, "").data()["accessToken"])
+	pw.WorkspaceID = w.ws
+	for _, secret := range []string{"", "s3cret"} {
+		if rep := put(pw, "oidc-client", secret, true); rep.code != 200 {
+			t.Fatalf("saved unchanged: %d %v", rep.code, rep.body)
+		}
+	}
+	// Not required, the change is saved; the sign-in made before it does not count for it.
+	if rep := put(in, "typo", "", false); rep.code != 200 {
+		t.Fatalf("saved without requiring it: %d %v", rep.code, rep.body)
+	}
+	if rep := put(in, "typo", "", true); rep.code != 409 {
+		t.Fatalf("required on the strength of the old settings: %d", rep.code)
+	}
+	// Back to what worked: a new sign-in shows it, the last one being for the same settings or not.
+	put(in, "oidc-client", "", false)
+	if rep := put(ctxFrom(t, w.ssoSession(u).data()["accessToken"]), "oidc-client", "", true); rep.code != 200 {
+		t.Fatalf("required again: %d %v", rep.code, rep.body)
 	}
 }
 

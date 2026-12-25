@@ -113,7 +113,7 @@ func (c *AuthController) bootstrapDevice(userId, clientId, userAgent, wantDevice
 		return dev.Id, existing.Id
 	}
 	sess := &identitydevicesession.DeviceSession{DeviceId: dev.Id, UserId: userId, Token: utils.Reference("SES", 32), ExpiresAt: &exp, ClientId: cp,
-		BoundWorkspaceId: from.Bound, SsoWorkspaceId: from.SSO, HandedFrom: from.Handed}
+		BoundWorkspaceId: from.Bound, SsoWorkspaceId: from.SSO, SsoProof: from.Proof, HandedFrom: from.Handed}
 	if from.SAML != nil {
 		sess.SsoConnectionId, sess.SsoNameId, sess.SsoSessionIndex = from.SAML.ConnectionID, from.SAML.NameID, from.SAML.SessionIndex
 	}

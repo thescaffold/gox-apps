@@ -2,6 +2,8 @@ package sso
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -85,6 +87,19 @@ func (c Connection) Domains() []string {
 	var d []string
 	_ = json.Unmarshal(c.DomainsJSON, &d)
 	return d
+}
+
+// Fingerprint names the settings a sign-in with the connection depends on: it changes when they
+// do, so a sign-in made with one proves only those. Domains are not part of it. Metadata read
+// from a URL counts by its URL, since it is read again as the provider changes it.
+func (c Connection) Fingerprint() string {
+	metadata := c.SAMLMetadata
+	if c.SAMLMetadataURL != "" {
+		metadata = ""
+	}
+	b, _ := json.Marshal([]any{c.Protocol, c.Issuer, c.OIDCClientID, c.SecretSealed, c.SAMLMetadataURL, metadata, c.SignRequests})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Store persists connections.

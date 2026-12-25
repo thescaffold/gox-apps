@@ -114,7 +114,7 @@ const ssoSloPrefix = "identity:sso:slo:" // a LogoutRequest this side sent
 type SsoDiscoverDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
 	Site     entry.Site        `context:"site"`
-	Email    string            `json:"email" binding:"required"`
+	Email    string            `json:"email"` // asked for, except at a workspace's own address (pkg/entry)
 	ClientId string            `json:"clientId"`
 }
 
@@ -327,6 +327,9 @@ func (c *AuthController) SsoDiscover(dto *SsoDiscoverDto) types.Output {
 	if entry.On() {
 		return response.Success(c.discoverAt(context.Background(), dto.Site, dto.Email), title, "ok", nil)
 	}
+	if dto.Email == "" {
+		return emailMissing(title)
+	}
 	conn, err := c.ssoStore.ForEmail(context.Background(), dto.Email)
 	if err != nil {
 		return response.Success(map[string]any{"sso": false, "enforced": false}, title, "ok", nil)
@@ -374,9 +377,17 @@ func (c *AuthController) siteConnection(ctx context.Context, site entry.Site, em
 	return conn, strings.TrimSpace(email) == "" || slices.Contains(owned, sso.EmailDomain(email))
 }
 
+// emailMissing is what the framework answers for a required field that is not there.
+func emailMissing(title string) types.Output {
+	return response.ErrorCode(title, "missing required field(s): email", 400, "MISSING_REQUIRED_FIELDS")
+}
+
 // startFor finds the connection a sign-in uses, or answers why there is none.
 func (c *AuthController) startFor(ctx context.Context, dto *SsoStartDto, title string) (*sso.Connection, types.Output) {
 	if !entry.On() {
+		if dto.Email == "" {
+			return nil, emailMissing(title)
+		}
 		conn, err := c.ssoStore.ForEmail(ctx, dto.Email)
 		if err != nil {
 			return nil, response.NotFound(title, "single sign-on is not set up for this email")

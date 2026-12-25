@@ -77,6 +77,11 @@ var ROUTES = router.ForRoutes(
 	router.Patch("/account", []any{AuthController{}, "UpdateAccount"}, requireUser()...),
 	router.Post("/account/email", []any{AuthController{}, "EmailChangeStart"}, RequireOwnSignIn()...),
 	router.Post("/account/email/verify", []any{AuthController{}, "EmailChangeVerify"}, RequireOwnSignIn()...),
+	// The phone number a person signs in with, once a code sent to it is entered (account_phone.go).
+	router.Get("/account/phone", []any{AuthController{}, "PhoneShow"}, RequireOwnSignIn()...),
+	router.Post("/account/phone", []any{AuthController{}, "PhoneStart"}, RequireOwnSignIn()...),
+	router.Post("/account/phone/verify", []any{AuthController{}, "PhoneVerify"}, RequireOwnSignIn()...),
+	router.Delete("/account/phone", []any{AuthController{}, "PhoneRemove"}, RequireOwnSignIn()...),
 	router.Post("/switch", []any{AuthController{}, "SwitchWorkspace"}, requireUser()...),
 	router.Post("/reset-secret/initiate", []any{AuthController{}, "ResetSecretInitiate"}, requestInfo()...),
 	router.Post("/reset-secret/verify", []any{AuthController{}, "ResetSecretVerify"}),

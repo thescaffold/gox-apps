@@ -97,6 +97,10 @@ With `IDENTITY_KEY_EXPIRY_REQUIRED=true`, `POST /keys` refuses a key with no `ex
 
 Sign-in, sign-up and passwordless routes refuse a missing `clientId` (400), and a session without one cannot create a workspace. An owner switches into their workspace from any client: the owner membership is recorded for that client.
 
+## A phone number to sign in with (`pkg/phone`)
+
+`POST /account/phone {phone}` sends a code by SMS (key `phone-verification`), and `POST /account/phone/verify {phone, code}` makes the number the caller's, in place of the one they had; `GET` and `DELETE /account/phone` read and remove it. Numbers are kept in E.164 form (`otp.Normalize`; Nigerian national numbers are accepted). A number belongs to one account: someone who proves another account's number gets **409** `phone_taken`. A person is sent five codes an hour (with `IDENTITY_ABUSE_CONTROL`), and each change is told to their email (`phone-changed`). A code by SMS is a first step only: an account with a second factor is still asked for it.
+
 ## Accounts made for someone (`pkg/account`)
 
 A product's administrator (a reseller's API) makes accounts and workspaces on someone's behalf, server-side: `account.New(db).CreateWithInitialPassword(ctx, name, email)` returns the account and a 20-character initial password, once (only its hash is kept); `ResetToInitialPassword(ctx, userID)` issues a new one; `CreateWorkspace(ctx, ownerID, clientID, name, handle, region)` and `AddToWorkspace(ctx, ws, userID, role)` (a seat role below owner) do what `POST /my/workspaces` and an accepted invitation do.
@@ -159,6 +163,8 @@ For a host that gives each workspace its own address (`acme.example.com`). Off u
 - **What it proves.** A provider speaks for the domains its workspace holds (`sso.Directory.OwnsDomain`, asked again at each sign-in: `domain_unverified`), and only to its own workspace: the session's `bound` claim is that workspace, and switching to another is **403** `other_workspace`. Changing the account itself (password, email, second factors, keys, deletion) or accepting an invitation needs the person's own sign-in: **403** `own_sign_in_required`.
 - **Required single sign-on** shuts the workspace, not the account: people of its domains still sign in with a password elsewhere, and opening that workspace is **403** `sso_required`. Sign-in answers list what is shut under `gated: [{workspaceId, name, reason}]`, and `GET /my/workspaces` gives each its `gate` and `origin`. An admin whose own address the rule covers must have signed in that way first (**409** `sso_try_first`).
 - `sso.SetObserver` receives each change to a connection inside its transaction, and `sso.SetRecoveryRecord` names the DNS record that lifts an enforcement.
+
+- **Phone sign-in** (`Rules.ProvenPhones`): `POST /otp` and `/otp/verify` with a phone number sign in only the account that proved the number (below). They make no accounts, an unknown number gets the same answers and no message, and a number has one budget of codes and tries whatever `clientId` is named, with the back-off of a password.
 
 Codes sent back with `?error=`: `invalid_request`, `expired`, `denied`, `misconfigured`, `provider_unreachable`, `provider_rejected`, `invalid_token`, `email_unverified`, `wrong_domain`, `domain_unverified`, `not_invited`, `suspended`, `error`.
 

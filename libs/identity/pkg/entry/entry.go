@@ -64,6 +64,11 @@ type Rules struct {
 	// SSOPath is the page single sign-on comes back to when the request names
 	// none ("/sso/complete" by default).
 	SSOPath string
+	// ProvenPhones: a code sent by SMS signs in only an account that has proven
+	// the number (pkg/phone). It makes no accounts; an unknown number gets the
+	// same answers, and no message. A number has one budget of codes and tries,
+	// whatever app is named.
+	ProvenPhones bool
 }
 
 var (

@@ -66,7 +66,15 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 	if out := c.requirePow(dto.PowChallenge, dto.PowSolution, title); out != nil {
 		return out
 	}
-	code, err := c.signin.Issue(context.Background(), ref, dto.ClientId)
+	proven := typ == identityotp.Phone && provenPhones()
+	codeClient := dto.ClientId
+	if proven {
+		codeClient = phoneSignIn
+		if out := c.phoneShut(context.Background(), ref, title); out != nil {
+			return out
+		}
+	}
+	code, err := c.signin.Issue(context.Background(), ref, codeClient)
 	switch {
 	case errors.Is(err, identityotp.ErrThrottled), errors.Is(err, identityotp.ErrTooMany):
 		return response.Error(title, err.Error(), 429)
@@ -74,15 +82,16 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 		return response.InternalServerError(title, "the code could not be sent")
 	}
 	userID := uuid.NewString() // notifications need an owner id; the real one is unknown until verify
-	if u, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref); u != nil {
+	u := c.personAt(ref, typ)
+	if u != nil {
 		userID = u.Id
 	}
 	channel := "email"
 	if typ == identityotp.Phone {
 		channel = "sms"
 	}
-	if c.tracker != nil {
-		c.tracker.Message("apps.notification.message.new", map[string]any{
+	if c.tracker != nil && (u != nil || !proven) { // no message to a number that is nobody's
+		msg := map[string]any{
 			"reference": "otp-" + uuid.NewString(),
 			"userId":    userID,
 			"clientId":  dto.ClientId,
@@ -93,7 +102,12 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 			"type":      "security",
 			"priority":  "high",
 			"scope":     "user",
-		})
+		}
+		if proven {
+			go c.tracker.Message("apps.notification.message.new", msg) // the answer takes no longer than for an unknown number
+		} else {
+			c.tracker.Message("apps.notification.message.new", msg)
+		}
 	}
 	return response.Success(map[string]any{"sent": true, "type": typ}, title, "if the address is valid, a code is on its way", nil)
 }
@@ -116,12 +130,24 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	if out := c.limitAddress(context.Background(), "otp-answer", dto.Ctx, limitAnswer, title); out != nil {
 		return out
 	}
-	if existing, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref); existing == nil {
+	proven := typ == identityotp.Phone && provenPhones()
+	codeClient := dto.ClientId
+	if proven {
+		codeClient = phoneSignIn
+		if out := c.phoneShut(context.Background(), ref, title); out != nil {
+			return out
+		}
+	} else if c.personAt(ref, typ) == nil {
 		if out := legalAtSignUp(dto.Legal, title); out != nil {
 			return out
 		}
 	}
-	if err := c.signin.Check(context.Background(), ref, dto.ClientId, dto.Code); err != nil {
+	if err := c.signin.Check(context.Background(), ref, codeClient, dto.Code); err != nil {
+		if proven && errors.Is(err, identityotp.ErrInvalid) {
+			if out := c.phoneFailed(context.Background(), ref, title); out != nil {
+				return out
+			}
+		}
 		if errors.Is(err, identityotp.ErrLocked) {
 			return response.Error(title, err.Error(), 429)
 		}
@@ -131,8 +157,19 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		return response.InternalServerError(title, "the code could not be checked")
 	}
 
-	u, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref)
+	u := c.personAt(ref, typ)
 	isNew := u == nil
+	if proven {
+		c.succeeded(context.Background(), phoneKey(ref))
+		if u == nil {
+			return response.Unauthorized(title, "the code is invalid or has expired")
+		}
+		// The person's organization may ask for its own sign-in, by their email address. Said only
+		// now that they have proven the number.
+		if c.ssoRequired(u.Email, dto.Site) {
+			return c.ssoEnforcedResponse(pref)
+		}
+	}
 	var ws *identityworkspace.Workspace
 	if isNew {
 		r, t := ref, typ

@@ -292,6 +292,19 @@ func (s *Service) InviteWith(ctx context.Context, ws, clientID, actorID string, 
 	return sent, members, nil
 }
 
+// CheckRoom answers the host's check (SetInviteGuard) for emails, addresses not yet in the workspace,
+// without inviting anyone: a host that plans many invitations asks before it starts. Each invitation
+// is still checked when it is sent.
+func (s *Service) CheckRoom(ctx context.Context, ws string, emails []string) error {
+	mu.RLock()
+	ig := invGuard
+	mu.RUnlock()
+	if ig == nil || len(emails) == 0 {
+		return nil
+	}
+	return ig(s.DB.WithContext(ctx), ws, emails)
+}
+
 // ErrHasOwner: InviteFirstOwner is only for a workspace nobody owns yet.
 var ErrHasOwner = errors.New("this workspace already has an owner")
 

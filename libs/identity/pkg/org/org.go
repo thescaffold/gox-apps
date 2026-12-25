@@ -383,14 +383,28 @@ func (s *Service) IsAdmin(ctx context.Context, ws, userID string) (bool, error) 
 
 // AddMember puts a workspace member in a team (or changes their role in it).
 func (s *Service) AddMember(ctx context.Context, ws, teamID, userID, role string) error {
+	var done func()
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) (err error) {
+		done, err = s.AddMemberInTx(ctx, tx, ws, teamID, userID, role)
+		return err
+	})
+	if err == nil && done != nil {
+		done()
+	}
+	return err
+}
+
+// AddMemberInTx is AddMember inside the caller's transaction, for something that puts people in
+// teams as part of a larger change. done records and announces it: run it once tx is committed.
+func (s *Service) AddMemberInTx(ctx context.Context, tx *gorm.DB, ws, teamID, userID, role string) (done func(), err error) {
 	if role == "" {
 		role = TeamMember
 	}
 	if role != TeamLead && role != TeamMember {
-		return fmt.Errorf("%w: role must be lead or member", ErrInvalid)
+		return nil, fmt.Errorf("%w: role must be lead or member", ErrInvalid)
 	}
 	name, added := "", false
-	err := s.write(ctx, ws, func(s *Service) (Change, error) {
+	logged, err := s.writeIn(ctx, tx, ws, func(s *Service) (Change, error) {
 		team, err := s.team(ctx, ws, teamID)
 		if err != nil {
 			return Change{}, err
@@ -413,12 +427,16 @@ func (s *Service) AddMember(ctx context.Context, ws, teamID, userID, role string
 		return Change{Action: "team.member.added", SubjectType: "team", SubjectID: teamID, Detail: map[string]any{"userId": userID, "role": role, "team": name}}, nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if added {
-		s.tell(ctx, ws, userID, "You were added to "+name, "You are now part of the "+name+" "+map[string]string{TeamLead: "team as its lead", TeamMember: "team"}[role]+".")
-	}
-	return nil
+	return func() {
+		if logged != nil {
+			logged()
+		}
+		if added {
+			s.tell(ctx, ws, userID, "You were added to "+name, "You are now part of the "+name+" "+map[string]string{TeamLead: "team as its lead", TeamMember: "team"}[role]+".")
+		}
+	}, nil
 }
 
 // RemoveMember takes a person out of a team; not being in it is not an error.

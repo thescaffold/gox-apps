@@ -141,7 +141,14 @@ func TestInvitations(t *testing.T) {
 	if len(asked) != 1 || asked[0] != strings.ToLower(*dana.Ref) {
 		t.Fatalf("the guard is asked about %v", asked)
 	}
+	asked = nil
+	if err := svc.CheckRoom(context.Background(), ws, []string{"later@example.test"}); err != (seatLimit{}) || len(asked) != 1 {
+		t.Fatalf("asking before inviting: %v, about %v", err, asked)
+	}
 	invitation.SetInviteGuard(nil)
+	if err := svc.CheckRoom(context.Background(), ws, []string{"later@example.test"}); err != nil {
+		t.Fatalf("no host's check: %v", err)
+	}
 	out := decode(t, c.Invite(&appinvitation.InviteReq{Ctx: as(owner), Emails: []string{strings.ToUpper(*dana.Ref) + ", " + *member.Ref}, Role: "member"}))
 	if out.code != 201 || len(out.data()["invited"].([]any)) != 1 || len(out.data()["alreadyMembers"].([]any)) != 1 {
 		t.Fatalf("invite: %d %v", out.code, out.body)

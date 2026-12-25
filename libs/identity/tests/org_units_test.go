@@ -328,3 +328,46 @@ func TestOrg_ConcurrentMovesMakeNoCycle(t *testing.T) {
 		}
 	}
 }
+
+// Joining a team inside a larger change: undone with it, and announced only when the host says so.
+func TestOrg_AddMemberInTx(t *testing.T) {
+	e := newOrgEnv(t)
+	ws := newWS()
+	ann := e.seat(t, ws, "Ann Staff", "member")
+	team := e.unit(t, ws, "Science", "")
+	ctx := org.WithActor(e.ctx, "someone")
+	teams := func() []string {
+		t.Helper()
+		ids, err := e.svc.TeamIDsOf(e.ctx, ws, ann)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	told := 0
+	org.SetNotifier(func(context.Context, string, string, string, string, string) { told++ })
+	t.Cleanup(func() { org.SetNotifier(nil) })
+
+	undo := errors.New("undo")
+	if err := e.svc.DB.Transaction(func(tx *gorm.DB) error {
+		if _, err := e.svc.AddMemberInTx(ctx, tx, ws, team, ann, ""); err != nil {
+			t.Fatal(err)
+		}
+		return undo
+	}); !errors.Is(err, undo) || len(teams()) != 0 || told != 0 {
+		t.Fatalf("undone: %v, in %v, told %d times", err, teams(), told)
+	}
+	var done func()
+	if err := e.svc.DB.Transaction(func(tx *gorm.DB) (err error) {
+		done, err = e.svc.AddMemberInTx(ctx, tx, ws, team, ann, "")
+		return err
+	}); err != nil || !same(teams(), team) || told != 0 {
+		t.Fatalf("kept: %v, in %v, told %d times", err, teams(), told)
+	}
+	if done(); told != 1 {
+		t.Fatalf("told %d times", told)
+	}
+	if _, err := e.svc.AddMemberInTx(ctx, e.svc.DB, ws, team, "nobody", ""); !errors.Is(err, org.ErrNotMember) {
+		t.Fatalf("someone who is not in the workspace: %v", err)
+	}
+}

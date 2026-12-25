@@ -150,6 +150,18 @@ With `IDENTITY_POW_REQUIRED=true`, `POST /initiate` (sign-up) and `POST /otp` (a
 
 By default everyone who signs up gets a workspace and can make more. With `IDENTITY_SELF_SERVICE_WORKSPACES=false` nobody does: sign-up makes only the account, `POST /my/workspaces` answers **403** `self_service_off`, `POST /workspace` is refused, and owners can't change their workspace's handle. The host makes workspaces itself: `account.CreateWorkspaceWithoutOwner` (safe to repeat with the same id), then `invitation.InviteFirstOwner`, which works only until the workspace has an owner. `org.AssignHandle` changes a handle on the host's authority.
 
+## A sign-in address per workspace (`pkg/entry`)
+
+For a host that gives each workspace its own address (`acme.example.com`). Off until the host calls `entry.Use(&entry.Rules{…})`; without it nothing below applies.
+
+- `Rules.Site(ctx)` says which workspace's address a request came to (`Site{WorkspaceID, Origin, Home}`; the zero workspace is the host's own address, `Home` the address to sign in at when this one is an alias). `Rules.Origin(ctx, workspaceID)` is a workspace's address, and `Rules.SSOPath` the page there that finishes a single sign-on.
+- **Single sign-on** starts at the workspace's address with that workspace's connection, whatever the email (`POST /sso/start {clientId, challenge, email?}`, `challenge` the base64url SHA-256 of a secret the page keeps). The provider's answer returns to that address with `?code=` or `?error=`, and `POST /sso/exchange {code, verifier}` works only there and with that secret (**401** `sso_other_browser`). At the host's own address `POST /sso/discover {email}` answers the workspace's `origin` instead.
+- **What it proves.** A provider speaks for the domains its workspace holds (`sso.Directory.OwnsDomain`, asked again at each sign-in: `domain_unverified`), and only to its own workspace: the session's `bound` claim is that workspace, and switching to another is **403** `other_workspace`. Changing the account itself (password, email, second factors, keys, deletion) or accepting an invitation needs the person's own sign-in: **403** `own_sign_in_required`.
+- **Required single sign-on** shuts the workspace, not the account: people of its domains still sign in with a password elsewhere, and opening that workspace is **403** `sso_required`. Sign-in answers list what is shut under `gated: [{workspaceId, name, reason}]`, and `GET /my/workspaces` gives each its `gate` and `origin`. An admin whose own address the rule covers must have signed in that way first (**409** `sso_try_first`).
+- `sso.SetObserver` receives each change to a connection inside its transaction, and `sso.SetRecoveryRecord` names the DNS record that lifts an enforcement.
+
+Codes sent back with `?error=`: `invalid_request`, `expired`, `denied`, `misconfigured`, `provider_unreachable`, `provider_rejected`, `invalid_token`, `email_unverified`, `wrong_domain`, `domain_unverified`, `not_invited`, `suspended`, `error`.
+
 ## Invitations (`pkg/invitation`)
 
 An invitation carries a seat and, optionally, roles: `POST /org/invitations {emails, role, roles: [{roleId, unitId}]}`, each over the whole workspace or one unit. Whoever sends it must be able to give each role then (`org.CheckAssign`, and the host's `Rules.MayGrant`) and still when it is accepted; a role that can no longer be given is skipped, the person joins without it, and the accept event lists it in `Skipped`.

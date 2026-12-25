@@ -27,6 +27,9 @@ type DeviceSession struct {
 	// (pkg/entry).
 	BoundWorkspaceId string `gorm:"column:bound_workspace_id;type:varchar(36);default:''" json:"-"`
 	SsoWorkspaceId   string `gorm:"column:sso_workspace_id;type:varchar(36);default:''"   json:"-"`
+	// HandedFrom is the session at the workspace's own sign-in address this one came from, ""
+	// for none; it ends with that one (app/auth/handoff.go).
+	HandedFrom string `gorm:"column:handed_from;type:varchar(36);default:''" json:"-"`
 	// Amr and AuthTime: how the session's second step was passed ("otp", "webauthn",
 	// "recovery"; "" for none) and when, carried in its tokens (amr, auth_time).
 	Amr      string     `gorm:"column:amr;type:varchar(64);default:''" json:"-"`

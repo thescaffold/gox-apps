@@ -113,7 +113,7 @@ func (c *AuthController) bootstrapDevice(userId, clientId, userAgent, wantDevice
 		return dev.Id, existing.Id
 	}
 	sess := &identitydevicesession.DeviceSession{DeviceId: dev.Id, UserId: userId, Token: utils.Reference("SES", 32), ExpiresAt: &exp, ClientId: cp,
-		BoundWorkspaceId: from.Bound, SsoWorkspaceId: from.SSO}
+		BoundWorkspaceId: from.Bound, SsoWorkspaceId: from.SSO, HandedFrom: from.Handed}
 	if from.SAML != nil {
 		sess.SsoConnectionId, sess.SsoNameId, sess.SsoSessionIndex = from.SAML.ConnectionID, from.SAML.NameID, from.SAML.SessionIndex
 	}
@@ -156,7 +156,8 @@ func (c *AuthController) Sessions(dto *SessionsDto) types.Output {
 		return ok([]any{})
 	}
 	rows, err := c.deviceSessionEntity.Find(0, 0,
-		`"device_id" = ? AND ("expires_at" IS NULL OR "expires_at" > timezone('UTC', now()))`, deviceID)
+		`"device_id" = ? AND ("expires_at" IS NULL OR "expires_at" > timezone('UTC', now()))
+		AND ("handed_from" = '' OR EXISTS (SELECT 1 FROM "IdentityDeviceSessions" p WHERE p."id" = "IdentityDeviceSessions"."handed_from" AND p."deleted_at" IS NULL))`, deviceID)
 	if err != nil {
 		return response.InternalServerError(title, err.Error())
 	}
@@ -333,7 +334,11 @@ func (c *AuthController) Logout(dto *LogoutDto) types.Output {
 		if row == nil || (device != "" && device != row.DeviceId) || (dto.UserId != "" && dto.UserId != dto.Ctx.UserID) {
 			return unauthorized()
 		}
-		if err := c.endSessions(dto.Ctx.UserID, []identitydevicesession.DeviceSession{*row}); err != nil {
+		err := c.endSessions(dto.Ctx.UserID, []identitydevicesession.DeviceSession{*row})
+		if err == nil {
+			err = c.endSources([]identitydevicesession.DeviceSession{*row})
+		}
+		if err != nil {
 			return response.InternalServerError(title, "could not sign you out")
 		}
 		return response.Success(map[string]any{"deviceId": row.DeviceId}, title, c.lang.Translate("apps.identity.app.post.logout.success", nil, pref), nil)
@@ -377,8 +382,16 @@ func (c *AuthController) Logout(dto *LogoutDto) types.Output {
 				}
 			}
 		}
+		// A session handed over from another address ends there too (handoff.go).
+		handed, err := c.deviceSessionEntity.Find(0, 0, where+` AND "handed_from" <> ''`, args...)
+		if err != nil {
+			return response.InternalServerError(title, "could not sign you out")
+		}
 		if _, err := c.deviceSessionEntity.Delete(where, args...); err != nil {
 			return response.InternalServerError(title, err.Error())
+		}
+		if err := c.endSources(handed); err != nil {
+			return response.InternalServerError(title, "could not sign you out")
 		}
 	}
 	// A signed-out device stops getting pushes (U5): its tokens go with it, and

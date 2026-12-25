@@ -81,6 +81,10 @@ func requestInfo() []types.Middleware {
 	return []types.Middleware{&ntxctx.RequestInfo{}, &entry.FindSite{}}
 }
 
+// signIn is requestInfo for a route that signs someone in or takes what does: only at the address
+// people sign in at (entry.AtHome).
+func signIn() []types.Middleware { return append(requestInfo(), &entry.AtHome{}) }
+
 // RequireUser is requireUser for routes outside this package (the keys routes).
 func RequireUser() []types.Middleware { return requireUser() }
 

@@ -20,6 +20,7 @@ func TestOpenRoutes_AreSpecificAndExplained(t *testing.T) {
 		{"GET", "/apps/identity/account/sessions"},
 		{"GET", "/apps/identity/my/workspaces"},
 		{"POST", "/apps/identity/switch"},
+		{"POST", "/apps/identity/handoff/approve"},
 	}
 	open := func(method, path string) bool {
 		for _, r := range OpenRoutes {

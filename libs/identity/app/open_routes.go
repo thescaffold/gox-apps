@@ -40,6 +40,8 @@ var OpenRoutes = []OpenRoute{
 	{Prefix: "/apps/identity/sso/start", Methods: post, Reason: "single sign-on: the redirect to the identity provider"},
 	{Prefix: "/apps/identity/sso/callback", Methods: get, Reason: "single sign-on: the OpenID Connect callback"},
 	{Prefix: "/apps/identity/sso/exchange", Methods: post, Reason: "single sign-on: the one-use result for tokens"},
+	{Prefix: "/apps/identity/handoff/start", Methods: post, Reason: "a sign-in handed over to a workspace's other address: asking for it"},
+	{Prefix: "/apps/identity/handoff/exchange", Methods: post, Reason: "a sign-in handed over: the one-use code and the browser's secret are the credential"},
 	{Prefix: "/apps/identity/sso/saml/", Reason: "SAML metadata, assertion consumer and single logout: the identity provider calls them"},
 	{Prefix: "/apps/identity/sso/recovery/", Methods: post, Reason: "single sign-on recovery by DNS"},
 	{Prefix: "/apps/identity/invitations/", Methods: get, Reason: "an invitation's details: the token is the credential; accepting needs a session"},

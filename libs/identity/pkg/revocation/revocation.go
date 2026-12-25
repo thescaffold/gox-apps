@@ -56,7 +56,9 @@ func (s *Store) RevokedIn(ctx context.Context, userID, sid string, iatMs int64) 
 	}
 	err := s.DB.WithContext(ctx).Raw(`SELECT
 		COALESCE((SELECT "valid_after_ms" FROM "IdentityUserRevocations" WHERE "user_id" = ?), 0) AS after,
-		(? <> '' AND NOT EXISTS (SELECT 1 FROM "IdentityDeviceSessions" WHERE "id" = ? AND "user_id" = ? AND "deleted_at" IS NULL)) AS ended`,
+		(? <> '' AND NOT EXISTS (SELECT 1 FROM "IdentityDeviceSessions" WHERE "id" = ? AND "user_id" = ? AND "deleted_at" IS NULL
+			-- one handed over from another session ends with it
+			AND ("handed_from" = '' OR EXISTS (SELECT 1 FROM "IdentityDeviceSessions" p WHERE p."id" = "IdentityDeviceSessions"."handed_from" AND p."deleted_at" IS NULL)))) AS ended`,
 		userID, sid, sid, userID).Scan(&r).Error
 	if err != nil {
 		return false

@@ -1,6 +1,9 @@
 package auth
 
-import "github.com/awesome-goose/goose/modules/router"
+import (
+	"github.com/awesome-goose/goose/modules/router"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
+)
 
 // ROUTES mirrors the auth-surface subset of TS app.controller.ts (there is
 // no path prefix there — @Controller() at :101) — mounted under
@@ -16,23 +19,27 @@ var ROUTES = router.ForRoutes(
 	router.Post("/oauth/device/access-token", []any{AuthController{}, "OAuthAccessToken"}),
 	// A proof-of-work challenge for the sign-up and code forms (pow.go).
 	router.Post("/pow/challenge", []any{AuthController{}, "PowChallenge"}, requestInfo()...),
-	router.Post("/initiate", []any{AuthController{}, "Initiate"}, requestInfo()...),
-	router.Post("/verify", []any{AuthController{}, "Verify"}),
-	router.Post("/secret", []any{AuthController{}, "Secret"}, requestInfo()...),
-	router.Post("/login", []any{AuthController{}, "Login"}, requestInfo()...),
+	router.Post("/initiate", []any{AuthController{}, "Initiate"}, signIn()...),
+	router.Post("/verify", []any{AuthController{}, "Verify"}, signIn()...),
+	router.Post("/secret", []any{AuthController{}, "Secret"}, signIn()...),
+	router.Post("/login", []any{AuthController{}, "Login"}, signIn()...),
 	// an email invitation accepted by someone with no account yet (invitation.AllowSignUp)
-	router.Post("/invitations/register", []any{AuthController{}, "InvitationRegister"}, requestInfo()...),
+	router.Post("/invitations/register", []any{AuthController{}, "InvitationRegister"}, signIn()...),
 	// A native app's way to stay signed in: refresh token in, new access token out.
 	router.Post("/refresh", []any{AuthController{}, "Refresh"}),
 	// Passwordless sign-in: ask for a code, verify it, get tokens (creates the account on first use).
-	router.Post("/otp", []any{AuthController{}, "OtpRequest"}, requestInfo()...),
-	router.Post("/otp/verify", []any{AuthController{}, "OtpVerify"}, requestInfo()...),
+	router.Post("/otp", []any{AuthController{}, "OtpRequest"}, signIn()...),
+	router.Post("/otp/verify", []any{AuthController{}, "OtpVerify"}, signIn()...),
 	// Enterprise single sign-on (OpenID Connect). start/callback/exchange are
 	// the browser flow and carry no session; connection is the admin's.
 	router.Post("/sso/discover", []any{AuthController{}, "SsoDiscover"}, requestInfo()...),
-	router.Post("/sso/start", []any{AuthController{}, "SsoStart"}, requestInfo()...),
+	router.Post("/sso/start", []any{AuthController{}, "SsoStart"}, signIn()...),
 	router.Get("/sso/callback", []any{AuthController{}, "SsoCallback"}),
 	router.Post("/sso/exchange", []any{AuthController{}, "SsoExchange"}, requestInfo()...),
+	// A sign-in handed over to a workspace's other address (handoff.go; entry.Rules.Handoff).
+	router.Post("/handoff/start", []any{AuthController{}, "HandoffStart"}, requestInfo()...),
+	router.Post("/handoff/approve", []any{AuthController{}, "HandoffApprove"}, append(requireUser(), &entry.FindSite{})...),
+	router.Post("/handoff/exchange", []any{AuthController{}, "HandoffExchange"}, requestInfo()...),
 	router.Get("/sso/saml/:workspace", []any{AuthController{}, "SsoSamlMetadata"}),
 	router.Post("/sso/saml/:workspace/acs", []any{AuthController{}, "SsoSamlAcs"}),
 	router.Get("/sso/saml/:workspace/slo", []any{AuthController{}, "SsoSamlSlo"}),
@@ -44,7 +51,7 @@ var ROUTES = router.ForRoutes(
 	router.Post("/sso/connection/sp-key", []any{AuthController{}, "SsoSpKey"}, requireUser()...),
 	router.Post("/secret/change", []any{AuthController{}, "ChangeSecret"}, RequireOwnSignIn()...),
 	// an initial password (pkg/account) changed with POST /login's change ticket, then signed in
-	router.Post("/secret/initial", []any{AuthController{}, "InitialSecret"}, requestInfo()...),
+	router.Post("/secret/initial", []any{AuthController{}, "InitialSecret"}, signIn()...),
 	// Two-factor sign-in (U-S20, mfa.go): the second step, then the person's own setup and the policy.
 	router.Post("/mfa/verify", []any{AuthController{}, "MfaVerify"}, requestInfo()...),
 	router.Post("/mfa/verify/key", []any{AuthController{}, "MfaKeyOptions"}),
@@ -83,9 +90,9 @@ var ROUTES = router.ForRoutes(
 	router.Post("/account/phone/verify", []any{AuthController{}, "PhoneVerify"}, RequireOwnSignIn()...),
 	router.Delete("/account/phone", []any{AuthController{}, "PhoneRemove"}, RequireOwnSignIn()...),
 	router.Post("/switch", []any{AuthController{}, "SwitchWorkspace"}, requireUser()...),
-	router.Post("/reset-secret/initiate", []any{AuthController{}, "ResetSecretInitiate"}, requestInfo()...),
-	router.Post("/reset-secret/verify", []any{AuthController{}, "ResetSecretVerify"}),
-	router.Post("/reset-secret/update", []any{AuthController{}, "ResetSecretUpdate"}),
+	router.Post("/reset-secret/initiate", []any{AuthController{}, "ResetSecretInitiate"}, signIn()...),
+	router.Post("/reset-secret/verify", []any{AuthController{}, "ResetSecretVerify"}, signIn()...),
+	router.Post("/reset-secret/update", []any{AuthController{}, "ResetSecretUpdate"}, signIn()...),
 	// PLAN M1-40: the browser shell's device surface.
 	router.Get("/sessions", []any{AuthController{}, "Sessions"}, requestInfo()...),
 	// Account › Sessions (V0-15): one's own device sessions on every device.

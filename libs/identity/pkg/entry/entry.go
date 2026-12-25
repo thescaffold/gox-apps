@@ -12,6 +12,8 @@
 //     a workspace that requires single sign-on, or a second factor, is opened
 //     only by a session that has it. A person who may not open a workspace is
 //     still signed in, and is told why (Reason).
+//   - Where a workspace has an address the browser does not share a session with (its own
+//     domain), people sign in at its address here and are handed over (Rules.Handoff).
 //   - A session that opens one workspace only (bound) cannot change the
 //     account itself: its email, password, second factor or other sessions.
 //
@@ -21,10 +23,13 @@ package entry
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 
 	"github.com/awesome-goose/goose/types"
+	"github.com/thescaffold/gox-packages/libs/core/response"
 )
 
 // Reasons a session may not open a workspace: the codes clients match.
@@ -74,6 +79,13 @@ type Rules struct {
 	// was made. Someone who has none yet is told to set one up (ReasonSetup),
 	// and may: setting it up counts as having passed it.
 	SecondFactor bool
+	// Handoff reports whether origin is, now, an address of the workspace that people signed in
+	// at its own (Site.Home) may be handed over to. With it set, a sign-in is refused at an
+	// address that is Away (AtHome) and arrives there by POST /handoff/start, /approve and
+	// /exchange. Nil: people sign in at whatever address they are at.
+	Handoff func(ctx context.Context, workspaceID, origin string) (bool, error)
+	// HandoffPath is the page, at both addresses, a handover goes through ("/handoff" by default).
+	HandoffPath string
 }
 
 var (
@@ -117,17 +129,57 @@ type FindSite struct{}
 var _ types.Middleware = (*FindSite)(nil)
 
 func (m *FindSite) Handle(ctx types.Context) error {
-	site := Site{}
-	if r := Current(); r != nil && r.Site != nil {
-		c := context.Background()
-		if rc, ok := ctx.Request().(interface{ Context() context.Context }); ok {
-			c = rc.Context()
-		}
-		site = r.Site(c)
-		site.Origin, site.Home = strings.TrimRight(site.Origin, "/"), strings.TrimRight(site.Home, "/")
-	}
-	ctx.SetValue(siteKey, site)
+	ctx.SetValue(siteKey, siteOf(ctx))
 	return nil
+}
+
+func siteOf(ctx types.Context) Site {
+	r := Current()
+	if r == nil || r.Site == nil {
+		return Site{}
+	}
+	c := context.Background()
+	if rc, ok := ctx.Request().(interface{ Context() context.Context }); ok {
+		c = rc.Context()
+	}
+	site := r.Site(c)
+	site.Origin, site.Home = strings.TrimRight(site.Origin, "/"), strings.TrimRight(site.Home, "/")
+	return site
+}
+
+// HandoffPage is the page a handover goes through.
+func HandoffPage() string {
+	if r := Current(); r != nil && r.HandoffPath != "" {
+		return r.HandoffPath
+	}
+	return "/handoff"
+}
+
+// ErrElsewhere: people sign in at another address of this workspace.
+var ErrElsewhere = errors.New("sign in at your organization's sign-in address")
+
+// AtHome is the middleware of every route that signs someone in, or takes what does (a password,
+// a code): under Rules.Handoff it refuses them at an address that is Away, naming the one to use
+// (403 sign_in_elsewhere, details.origin). Without that rule it does nothing.
+type AtHome struct{}
+
+var _ types.Middleware = (*AtHome)(nil)
+
+func (m *AtHome) Handle(ctx types.Context) error {
+	if r := Current(); r == nil || r.Handoff == nil {
+		return nil
+	}
+	site := siteOf(ctx)
+	if !site.Away() {
+		return nil
+	}
+	out := response.ErrorDetails("identity", ErrElsewhere.Error(), 403, "sign_in_elsewhere", map[string]any{"origin": site.Home})
+	b, err := json.Marshal(out.Data())
+	if err != nil {
+		return err
+	}
+	_ = ctx.Response().Write(types.SerialTypeObject, b, out.Code())
+	return ErrElsewhere
 }
 
 // Refusal is a workspace a session may not open.

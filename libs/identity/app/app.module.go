@@ -107,6 +107,8 @@ var Migrations = []sql.Migration{
 	&migrations.SessionEntry{},
 	&migrations.CreateIdentityPhones{},
 	&migrations.MfaPolicyScope{},
+	// Handing a sign-in over to a workspace's other address (entry.Rules.Handoff).
+	&migrations.CreateIdentityHandoffs{},
 }
 
 type AppModule struct{}

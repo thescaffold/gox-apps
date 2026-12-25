@@ -826,54 +826,62 @@ func (s *Service) Assign(ctx context.Context, ws, roleID, subjectType, subjectID
 
 // AssignIn is Assign over one unit and everything beneath it; an empty unitID is the whole workspace.
 func (s *Service) AssignIn(ctx context.Context, ws, roleID, subjectType, subjectID, unitID string) error {
-	var role *Role
-	given := false
-	err := s.write(ctx, ws, func(s *Service) (Change, error) {
-		var err error
-		if role, err = s.role(ctx, ws, roleID); err != nil {
-			return Change{}, err
-		}
-		switch subjectType {
-		case SubjectUser:
-			if ok, err := s.IsMember(ctx, ws, subjectID); err != nil {
-				return Change{}, err
-			} else if !ok {
-				return Change{}, ErrNotMember
-			}
-		case SubjectTeam:
-			if _, err := s.team(ctx, ws, subjectID); err != nil {
-				return Change{}, err
-			}
-		default:
-			return Change{}, fmt.Errorf("%w: subjectType must be user or team", ErrInvalid)
-		}
-		detail := map[string]any{"name": role.Name, "subjectType": subjectType, "subjectId": subjectID}
-		if unitID != "" {
-			unit, err := s.team(ctx, ws, unitID)
-			if err != nil {
-				return Change{}, err
-			}
-			detail["unitId"], detail["unit"] = unitID, unit.Name
-		}
-		if err := s.mayGrant(ctx, ws, role.Permissions, unitID); err != nil {
-			return Change{}, err
-		}
-		res := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityRoleAssignments" (role_id, subject_type, subject_id, workspace_id, scope_unit_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-			roleID, subjectType, subjectID, ws, unitID)
-		if res.Error != nil || res.RowsAffected == 0 { // already held
-			return Change{}, res.Error
-		}
-		given = true
-		return Change{Action: "role.assigned", SubjectType: "role", SubjectID: roleID, Detail: detail}, nil
-	})
-	if err != nil || !given {
+	var done func()
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) (err error) {
+		done, err = s.AssignInTx(ctx, tx, ws, roleID, subjectType, subjectID, unitID)
 		return err
+	})
+	if err == nil && done != nil {
+		done()
 	}
-	// Tell everyone who now holds the role through this: the person, or the team's people and those of the teams beneath it.
+	return err
+}
+
+// assign gives the role. No Action: it was already held.
+func (s *Service) assign(ctx context.Context, ws, roleID, subjectType, subjectID, unitID string) (Change, *Role, error) {
+	role, err := s.role(ctx, ws, roleID)
+	if err != nil {
+		return Change{}, nil, err
+	}
+	switch subjectType {
+	case SubjectUser:
+		if ok, err := s.IsMember(ctx, ws, subjectID); err != nil {
+			return Change{}, nil, err
+		} else if !ok {
+			return Change{}, nil, ErrNotMember
+		}
+	case SubjectTeam:
+		if _, err := s.team(ctx, ws, subjectID); err != nil {
+			return Change{}, nil, err
+		}
+	default:
+		return Change{}, nil, fmt.Errorf("%w: subjectType must be user or team", ErrInvalid)
+	}
+	detail := map[string]any{"name": role.Name, "subjectType": subjectType, "subjectId": subjectID}
+	if unitID != "" {
+		unit, err := s.team(ctx, ws, unitID)
+		if err != nil {
+			return Change{}, nil, err
+		}
+		detail["unitId"], detail["unit"] = unitID, unit.Name
+	}
+	if err := s.mayGrant(ctx, ws, role.Permissions, unitID); err != nil {
+		return Change{}, nil, err
+	}
+	res := s.DB.WithContext(ctx).Exec(`INSERT INTO "IdentityRoleAssignments" (role_id, subject_type, subject_id, workspace_id, scope_unit_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		roleID, subjectType, subjectID, ws, unitID)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return Change{}, role, res.Error
+	}
+	return Change{Action: "role.assigned", SubjectType: "role", SubjectID: roleID, Detail: detail}, role, nil
+}
+
+// tellAssigned tells everyone who now holds the role through this: the person, or the team's people
+// and those of the teams beneath it.
+func (s *Service) tellAssigned(ctx context.Context, ws string, role *Role, subjectType, subjectID string) {
 	for _, u := range s.recipients(ctx, ws, subjectType, subjectID) {
 		s.tell(ctx, ws, u, "You were given the role "+role.Name, "A workspace admin gave you the "+role.Name+" role. What it allows is now part of your access.")
 	}
-	return nil
 }
 
 // recipients returns the people a role given to subject reaches.

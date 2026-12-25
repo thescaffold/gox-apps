@@ -2,11 +2,13 @@
 // under apps/identity:
 //
 //	GET    /org/invitations             open invitations and the current link (owners, admins)
-//	POST   /org/invitations             invite {emails, role}; each address gets an email
+//	POST   /org/invitations             invite {emails, role, roles: [{roleId, unitId}]}; each address gets an email
 //	DELETE /org/invitations/:id         revoke
 //	POST   /org/invitations/link        a new shareable link {role}
 //	GET    /invitations/:token          what an invitation offers (no sign-in: the token is the secret)
 //	POST   /invitations/:token/accept   join, signed in
+//
+// POST /invitations/register, joining with a new account, is app/auth's.
 package invitation
 
 import (
@@ -51,6 +53,19 @@ func (m *InvitationModule) Declarations() []any {
 
 // Mailer sends an invitation's email (tests replace it).
 type Mailer func(inv invitation.Invitation, token, workspaceName, inviterName string)
+
+// rolesText is an invitation's roles as its email names them.
+func rolesText(in []invitation.RoleGrant) string {
+	out := make([]string, 0, len(in))
+	for _, g := range in {
+		if g.Unit != "" {
+			out = append(out, g.Role+" ("+g.Unit+")")
+		} else {
+			out = append(out, g.Role)
+		}
+	}
+	return strings.Join(out, ", ")
+}
 
 // InvitationController answers the routes.
 type InvitationController struct {
@@ -100,8 +115,8 @@ func (c *InvitationController) trackerMail(inv invitation.Invitation, token, wor
 		"key":       "organization-invitation",
 		"channels":  []string{"email"},
 		"data": map[string]any{
-			"owner": inv.Email, "workspace": workspaceName, "inviter": inviterName, "role": role,
-			"url": invitation.URL(token), "expires": inv.ExpiresAt.Format("Jan 2"), "brand": brand,
+			"owner": inv.Email, "workspace": workspaceName, "inviter": inviterName, "role": role, "roles": rolesText(inv.Roles),
+			"url": c.service().Address(context.Background(), inv, token), "expires": inv.ExpiresAt.Format("Jan 2"), "brand": brand,
 		},
 		"subject":  "Join " + workspaceName + " on " + brand,
 		"type":     "security",
@@ -128,6 +143,8 @@ func fail(err error) types.Output {
 		return response.ErrorCode(title, err.Error(), 403, "invitation_other_person")
 	case errors.Is(err, invitation.ErrInvalid), errors.Is(err, invitation.ErrTooMany), errors.Is(err, org.ErrInvalid):
 		return response.ErrorCode(title, strings.TrimPrefix(err.Error(), "invalid: "), 400, "invalid")
+	case errors.Is(err, org.ErrNotFound):
+		return response.ErrorCode(title, "that role or unit is not in this workspace", 400, "invalid")
 	case errors.Is(err, org.ErrNotAllowed):
 		return response.Forbidden(title, strings.TrimPrefix(err.Error(), "not allowed: "))
 	}
@@ -143,6 +160,8 @@ type InviteReq struct {
 	Ctx    ntxctx.NTXContext `context:"ntx"`
 	Emails []string          `json:"emails" binding:"required"`
 	Role   string            `json:"role"   binding:"required"`
+	// Roles come with the seat, each over the whole workspace or one unit.
+	Roles []invitation.RoleGrant `json:"roles"`
 }
 
 type IDReq struct {
@@ -167,11 +186,11 @@ func signedIn(ctx ntxctx.NTXContext) types.Output {
 	return nil
 }
 
-func linkView(l *invitation.Sent) map[string]any {
+func (c *InvitationController) linkView(l *invitation.Sent) map[string]any {
 	if l == nil {
 		return nil
 	}
-	return map[string]any{"id": l.Invitation.ID, "role": l.Invitation.Seat, "url": invitation.URL(l.Token), "expiresAt": l.Invitation.ExpiresAt}
+	return map[string]any{"id": l.Invitation.ID, "role": l.Invitation.Seat, "url": c.service().Address(context.Background(), l.Invitation, l.Token), "expiresAt": l.Invitation.ExpiresAt}
 }
 
 func (c *InvitationController) Open(dto *OpenReq) types.Output {
@@ -182,7 +201,7 @@ func (c *InvitationController) Open(dto *OpenReq) types.Output {
 	if err != nil {
 		return fail(err)
 	}
-	return response.Success(map[string]any{"invitations": emails, "link": linkView(link)}, title, "invitations", nil)
+	return response.Success(map[string]any{"invitations": emails, "link": c.linkView(link)}, title, "invitations", nil)
 }
 
 func (c *InvitationController) names(ws, user string) (string, string) {
@@ -197,13 +216,16 @@ func (c *InvitationController) Invite(dto *InviteReq) types.Output {
 	if out := signedIn(dto.Ctx); out != nil {
 		return out
 	}
-	sent, members, err := c.service().Invite(context.Background(), dto.Ctx.WorkspaceID, dto.Ctx.ClientID, dto.Ctx.UserID, dto.Emails, dto.Role)
+	sent, members, err := c.service().InviteWith(context.Background(), dto.Ctx.WorkspaceID, dto.Ctx.ClientID, dto.Ctx.UserID, dto.Emails, dto.Role, dto.Roles)
 	if err != nil {
 		return fail(err)
 	}
 	wsName, inviter := c.names(dto.Ctx.WorkspaceID, dto.Ctx.UserID)
 	out := make([]invitation.Invitation, 0, len(sent))
 	for _, s := range sent {
+		if named, err := c.service().Named(context.Background(), dto.Ctx.WorkspaceID, s.Invitation.Roles); err == nil {
+			s.Invitation.Roles = named
+		}
 		if c.mail != nil {
 			c.mail(s.Invitation, s.Token, wsName, inviter)
 		}
@@ -233,7 +255,7 @@ func (c *InvitationController) Link(dto *LinkReq) types.Output {
 	if err != nil {
 		return fail(err)
 	}
-	return response.Created(linkView(&l), title, "link ready")
+	return response.Created(c.linkView(&l), title, "link ready")
 }
 
 func (c *InvitationController) Look(dto *TokenReq) types.Output {
@@ -241,7 +263,7 @@ func (c *InvitationController) Look(dto *TokenReq) types.Output {
 	if err != nil {
 		return fail(err)
 	}
-	out := map[string]any{"invitation": p}
+	out := map[string]any{"invitation": p, "signUp": invitation.SignUpAllowed() && p.HasAccount != nil && !*p.HasAccount}
 	if m := mfa.Default(); m != nil {
 		req, _ := m.Required(context.Background(), p.WorkspaceID)
 		out["mfaRequired"] = req

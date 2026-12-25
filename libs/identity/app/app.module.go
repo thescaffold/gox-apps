@@ -18,12 +18,12 @@ import (
 	identitypermissiontype "github.com/thescaffold/gox-apps/libs/identity/app/permissiontype"
 	identityprovider "github.com/thescaffold/gox-apps/libs/identity/app/provider"
 	identityproviderlog "github.com/thescaffold/gox-apps/libs/identity/app/providerlog"
+	identitypushtoken "github.com/thescaffold/gox-apps/libs/identity/app/pushtoken"
 	identityrole "github.com/thescaffold/gox-apps/libs/identity/app/role"
 	identityroletype "github.com/thescaffold/gox-apps/libs/identity/app/roletype"
 	identitytoken "github.com/thescaffold/gox-apps/libs/identity/app/token"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
-	identitypushtoken "github.com/thescaffold/gox-apps/libs/identity/app/pushtoken"
 	identityuserkey "github.com/thescaffold/gox-apps/libs/identity/app/userkey"
 	identityworkspace "github.com/thescaffold/gox-apps/libs/identity/app/workspace"
 	"github.com/thescaffold/gox-apps/libs/identity/migrations"
@@ -102,6 +102,7 @@ var Migrations = []sql.Migration{
 	&migrations.CreateIdentityKnownDevices{},
 	// Roles held over a unit, built-in role keys, host-defined unit kinds (org.SetRules).
 	&migrations.IdentityScopedRoles{},
+	&migrations.IdentityInvitationRoles{},
 }
 
 type AppModule struct{}

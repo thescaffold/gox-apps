@@ -56,21 +56,23 @@ var (
 
 // Invitation is one invitation.
 type Invitation struct {
-	ID          string     `gorm:"column:id;primaryKey" json:"id"`
-	WorkspaceID string     `gorm:"column:workspace_id" json:"workspaceId"`
-	ClientID    string     `gorm:"column:client_id" json:"-"`
-	Kind        string     `gorm:"column:kind" json:"kind"`
-	Email       string     `gorm:"column:email" json:"email,omitempty"`
-	Seat        string     `gorm:"column:seat" json:"role"`
-	TokenHash   string     `gorm:"column:token_hash" json:"-"`
-	TokenSealed *string    `gorm:"column:token_sealed" json:"-"`
-	InvitedBy   string     `gorm:"column:invited_by" json:"invitedBy"`
-	Uses        int        `gorm:"column:uses" json:"uses"`
-	CreatedAt   time.Time  `gorm:"column:created_at" json:"createdAt"`
-	ExpiresAt   time.Time  `gorm:"column:expires_at" json:"expiresAt"`
-	AcceptedAt  *time.Time `gorm:"column:accepted_at" json:"acceptedAt,omitempty"`
-	AcceptedBy  *string    `gorm:"column:accepted_by" json:"-"`
-	RevokedAt   *time.Time `gorm:"column:revoked_at" json:"-"`
+	ID          string `gorm:"column:id;primaryKey" json:"id"`
+	WorkspaceID string `gorm:"column:workspace_id" json:"workspaceId"`
+	ClientID    string `gorm:"column:client_id" json:"-"`
+	Kind        string `gorm:"column:kind" json:"kind"`
+	Email       string `gorm:"column:email" json:"email,omitempty"`
+	Seat        string `gorm:"column:seat" json:"role"`
+	// Roles are given with the seat when the invitation is accepted.
+	Roles       []RoleGrant `gorm:"column:roles;serializer:json" json:"roles"`
+	TokenHash   string      `gorm:"column:token_hash" json:"-"`
+	TokenSealed *string     `gorm:"column:token_sealed" json:"-"`
+	InvitedBy   string      `gorm:"column:invited_by" json:"invitedBy"`
+	Uses        int         `gorm:"column:uses" json:"uses"`
+	CreatedAt   time.Time   `gorm:"column:created_at" json:"createdAt"`
+	ExpiresAt   time.Time   `gorm:"column:expires_at" json:"expiresAt"`
+	AcceptedAt  *time.Time  `gorm:"column:accepted_at" json:"acceptedAt,omitempty"`
+	AcceptedBy  *string     `gorm:"column:accepted_by" json:"-"`
+	RevokedAt   *time.Time  `gorm:"column:revoked_at" json:"-"`
 }
 
 func (Invitation) TableName() string { return "IdentityInvitations" }
@@ -87,6 +89,8 @@ type Event struct {
 	WorkspaceID string
 	ActorID     string // who invited, revoked or accepted
 	Invitation  Invitation
+	// Skipped are the roles an accepted invitation carried that could no longer be given.
+	Skipped []RoleGrant
 }
 
 var (
@@ -212,12 +216,21 @@ func normalizeEmails(in []string) ([]string, error) {
 // already in the workspace are skipped (returned in members); an address
 // with an open invitation gets a fresh one in its place.
 func (s *Service) Invite(ctx context.Context, ws, clientID, actorID string, emails []string, seat string) (sent []Sent, members []string, err error) {
+	return s.InviteWith(ctx, ws, clientID, actorID, emails, seat, nil)
+}
+
+// InviteWith is Invite with roles, given when the invitation is accepted. actorID must be able to
+// give each of them now (org.CheckAssign), and still then.
+func (s *Service) InviteWith(ctx context.Context, ws, clientID, actorID string, emails []string, seat string, roles []RoleGrant) (sent []Sent, members []string, err error) {
 	seat = strings.ToLower(strings.TrimSpace(seat))
 	if err := org.New(s.DB).CheckGrant(ctx, ws, actorID, seat); err != nil {
 		return nil, nil, err
 	}
 	list, err := normalizeEmails(emails)
 	if err != nil {
+		return nil, nil, err
+	}
+	if roles, err = s.checkRoles(ctx, ws, actorID, roles); err != nil {
 		return nil, nil, err
 	}
 	var in []string
@@ -261,7 +274,7 @@ func (s *Service) Invite(ctx context.Context, ws, clientID, actorID string, emai
 			if err != nil {
 				return err
 			}
-			inv := Invitation{ID: uuid.NewString(), WorkspaceID: ws, ClientID: clientID, Kind: KindEmail, Email: e, Seat: seat,
+			inv := Invitation{ID: uuid.NewString(), WorkspaceID: ws, ClientID: clientID, Kind: KindEmail, Email: e, Seat: seat, Roles: roles,
 				TokenHash: h, InvitedBy: actorID, CreatedAt: now, ExpiresAt: now.Add(TTL)}
 			if err := tx.Create(&inv).Error; err != nil {
 				return err
@@ -299,7 +312,7 @@ func (s *Service) InviteFirstOwner(ctx context.Context, ws, clientID, by, email 
 		return Sent{}, err
 	}
 	now := s.now()
-	inv := Invitation{ID: uuid.NewString(), WorkspaceID: ws, ClientID: clientID, Kind: KindEmail, Email: list[0], Seat: "owner",
+	inv := Invitation{ID: uuid.NewString(), WorkspaceID: ws, ClientID: clientID, Kind: KindEmail, Email: list[0], Seat: "owner", Roles: []RoleGrant{},
 		TokenHash: h, InvitedBy: by, CreatedAt: now, ExpiresAt: now.Add(TTL)}
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// The workspace row is locked, so two calls at once leave one open invitation.
@@ -353,7 +366,7 @@ func (s *Service) Link(ctx context.Context, ws, clientID, actorID, seat string) 
 		return Sent{}, err
 	}
 	now := s.now()
-	inv := Invitation{ID: uuid.NewString(), WorkspaceID: ws, ClientID: clientID, Kind: KindLink, Seat: seat,
+	inv := Invitation{ID: uuid.NewString(), WorkspaceID: ws, ClientID: clientID, Kind: KindLink, Seat: seat, Roles: []RoleGrant{},
 		TokenHash: h, TokenSealed: &sealed, InvitedBy: actorID, CreatedAt: now, ExpiresAt: now.Add(TTL)}
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&Invitation{}).Where(`"workspace_id" = ? AND "kind" = ? AND "revoked_at" IS NULL`, ws, KindLink).
@@ -393,6 +406,9 @@ func (s *Service) Open(ctx context.Context, ws, actorID string) (emails []Invita
 	}
 	emails = []Invitation{}
 	for _, inv := range all {
+		if inv.Roles, err = s.Named(ctx, ws, inv.Roles); err != nil {
+			return nil, nil, err
+		}
 		if inv.Kind == KindEmail {
 			emails = append(emails, inv)
 			continue
@@ -432,6 +448,11 @@ type Preview struct {
 	Handle        string    `json:"handle,omitempty"`
 	InviterName   string    `json:"inviterName"`
 	ExpiresAt     time.Time `json:"expiresAt"`
+	// Roles are the roles that come with it, by name.
+	Roles []RoleGrant `json:"roles"`
+	// HasAccount: the invited address has an account to sign in with (email invitations only,
+	// whose token went to that address and nowhere else).
+	HasAccount *bool `json:"hasAccount,omitempty"`
 }
 
 func (s *Service) find(ctx context.Context, tx *gorm.DB, token string, lock bool) (Invitation, error) {
@@ -473,6 +494,16 @@ func (s *Service) Look(ctx context.Context, token string) (Preview, error) {
 	if row.Handle != nil {
 		p.Handle = *row.Handle
 	}
+	if p.Roles, err = s.Named(ctx, inv.WorkspaceID, inv.Roles); err != nil {
+		return Preview{}, err
+	}
+	if inv.Kind == KindEmail {
+		has, err := hasAccount(s.DB.WithContext(ctx), inv.Email)
+		if err != nil {
+			return Preview{}, err
+		}
+		p.HasAccount = &has
+	}
 	return p, nil
 }
 
@@ -490,16 +521,46 @@ func (s *Service) Accept(ctx context.Context, token, userID, email string) (stri
 // invitation sent from one client and accepted in another). With clientID ""
 // the invitation's client is used.
 func (s *Service) AcceptAs(ctx context.Context, token, userID, email, clientID string) (string, error) {
-	var ws string
+	return s.accept(ctx, token, clientID, func(_ *gorm.DB, inv Invitation) (string, error) {
+		if inv.Kind == KindEmail && !strings.EqualFold(strings.TrimSpace(email), inv.Email) {
+			return "", ErrWrongPerson
+		}
+		return userID, nil
+	})
+}
+
+// AcceptNew accepts an email invitation for someone with no account yet: create makes one for the
+// invited address and returns its id, inside the accepting transaction, so there is an account if
+// and only if it joined. The token proves the address: it was sent there and is kept only as a hash.
+func (s *Service) AcceptNew(ctx context.Context, token, clientID string, create func(tx *gorm.DB, email string) (string, error)) (string, error) {
+	return s.accept(ctx, token, clientID, func(tx *gorm.DB, inv Invitation) (string, error) {
+		if inv.Kind != KindEmail {
+			return "", ErrNeedsAccount
+		}
+		has, err := hasAccount(tx, inv.Email)
+		if err != nil {
+			return "", err
+		}
+		if has {
+			return "", ErrHasAccount
+		}
+		return create(tx, inv.Email)
+	})
+}
+
+func (s *Service) accept(ctx context.Context, token, clientID string, who func(tx *gorm.DB, inv Invitation) (string, error)) (string, error) {
+	var ws, userID string
 	var accepted Invitation
+	var skipped []RoleGrant
+	var done []func()
 	joined := false
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		inv, err := s.find(ctx, tx, token, true)
 		if err != nil {
 			return err
 		}
-		if inv.Kind == KindEmail && !strings.EqualFold(strings.TrimSpace(email), inv.Email) {
-			return ErrWrongPerson
+		if userID, err = who(tx, inv); err != nil {
+			return err
 		}
 		ws, accepted = inv.WorkspaceID, inv
 		var n int64
@@ -531,6 +592,9 @@ func (s *Service) AcceptAs(ctx context.Context, token, userID, email, clientID s
 			}
 			joined = true
 		}
+		if done, skipped, err = s.giveRoles(ctx, tx, inv, userID); err != nil {
+			return err
+		}
 		upd := map[string]any{"uses": gorm.Expr(`"uses" + 1`)}
 		if inv.Kind == KindEmail {
 			upd["accepted_at"], upd["accepted_by"] = s.now(), userID
@@ -540,8 +604,11 @@ func (s *Service) AcceptAs(ctx context.Context, token, userID, email, clientID s
 	if err != nil {
 		return "", err
 	}
+	for _, f := range done {
+		f()
+	}
 	if joined {
-		emit(ctx, Event{Action: "invitation.accept", WorkspaceID: ws, ActorID: userID, Invitation: accepted})
+		emit(ctx, Event{Action: "invitation.accept", WorkspaceID: ws, ActorID: userID, Invitation: accepted, Skipped: skipped})
 	}
 	return ws, nil
 }

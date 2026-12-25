@@ -150,6 +150,15 @@ With `IDENTITY_POW_REQUIRED=true`, `POST /initiate` (sign-up) and `POST /otp` (a
 
 By default everyone who signs up gets a workspace and can make more. With `IDENTITY_SELF_SERVICE_WORKSPACES=false` nobody does: sign-up makes only the account, `POST /my/workspaces` answers **403** `self_service_off`, `POST /workspace` is refused, and owners can't change their workspace's handle. The host makes workspaces itself: `account.CreateWorkspaceWithoutOwner` (safe to repeat with the same id), then `invitation.InviteFirstOwner`, which works only until the workspace has an owner. `org.AssignHandle` changes a handle on the host's authority.
 
+## Invitations (`pkg/invitation`)
+
+An invitation carries a seat and, optionally, roles: `POST /org/invitations {emails, role, roles: [{roleId, unitId}]}`, each over the whole workspace or one unit. Whoever sends it must be able to give each role then (`org.CheckAssign`, and the host's `Rules.MayGrant`) and still when it is accepted; a role that can no longer be given is skipped, the person joins without it, and the accept event lists it in `Skipped`.
+
+For a host:
+
+- `SetURL(func(ctx, db, inv, token) string)` says where an invitation opens (a workspace's own address); "" keeps `PUBLIC_BASE_URL/invite/<token>`.
+- `AllowSignUp(true)` lets someone with no account join from the emailed link with `POST /invitations/register {token, firstName, lastName, secret, confirmSecret, clientId, legal}`: the token went to that address only, so no code is asked. The account and the membership are made together or not at all. Off by default, and never for a shareable link. `GET /invitations/:token` says whether it applies (`signUp`) and whether the address has an account (`hasAccount`).
+
 ## Legal acceptances (`pkg/legal`, `IDENTITY_LEGAL_REQUIRED`)
 
 `IdentityLegalAcceptances` records who accepted which document and version, when, by whom and where (`sign_up`, `sign_in`, or a host's own context). The catalog is the Terms of Service and Privacy Policy (accepted by a person) and the Acceptable Use Policy and Data Processing Addendum (accepted for a workspace); `legal.SetCatalog` replaces it with a host's own. A document's version is `IDENTITY_LEGAL_<ID>_VERSION` (use dates, which order as strings); `IDENTITY_LEGAL_<ID>_MATERIAL` names the oldest version an acceptance may be of and still count.

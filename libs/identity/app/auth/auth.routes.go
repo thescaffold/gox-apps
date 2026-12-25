@@ -20,6 +20,8 @@ var ROUTES = router.ForRoutes(
 	router.Post("/verify", []any{AuthController{}, "Verify"}),
 	router.Post("/secret", []any{AuthController{}, "Secret"}, requestInfo()...),
 	router.Post("/login", []any{AuthController{}, "Login"}, requestInfo()...),
+	// an email invitation accepted by someone with no account yet (invitation.AllowSignUp)
+	router.Post("/invitations/register", []any{AuthController{}, "InvitationRegister"}, requestInfo()...),
 	// A native app's way to stay signed in: refresh token in, new access token out.
 	router.Post("/refresh", []any{AuthController{}, "Refresh"}),
 	// Passwordless sign-in: ask for a code, verify it, get tokens (creates the account on first use).

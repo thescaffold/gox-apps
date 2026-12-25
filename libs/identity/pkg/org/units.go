@@ -120,33 +120,80 @@ func nameScope(parent *string) string {
 // and a unit is not deleted as a role is given over it. do returns what changed (no Action when
 // nothing did).
 func (s *Service) write(ctx context.Context, ws string, do func(t *Service) (Change, error)) error {
-	var c Change
-	var after func()
-	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?, 7))`, ws).Error; err != nil {
-			return err
-		}
-		var err error
-		if c, err = do(&Service{DB: tx}); err != nil || c.Action == "" {
-			return err
-		}
-		c.WorkspaceID, c.ActorID = ws, actorOf(ctx)
-		hooks.mu.RLock()
-		observer := hooks.observer
-		hooks.mu.RUnlock()
-		if observer != nil {
-			after, err = observer(ctx, tx, c)
-		}
+	var done func()
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) (err error) {
+		done, err = s.writeIn(ctx, tx, ws, do)
 		return err
 	})
+	if err == nil && done != nil {
+		done()
+	}
+	return err
+}
+
+// writeIn is write inside the caller's transaction. done, when not nil, is for the caller to run
+// once that is committed.
+func (s *Service) writeIn(ctx context.Context, tx *gorm.DB, ws string, do func(t *Service) (Change, error)) (done func(), err error) {
+	if err := tx.WithContext(ctx).Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?, 7))`, ws).Error; err != nil {
+		return nil, err
+	}
+	c, err := do(&Service{DB: tx})
 	if err != nil || c.Action == "" {
+		return nil, err
+	}
+	c.WorkspaceID, c.ActorID = ws, actorOf(ctx)
+	hooks.mu.RLock()
+	observer := hooks.observer
+	hooks.mu.RUnlock()
+	var after func()
+	if observer != nil {
+		if after, err = observer(ctx, tx, c); err != nil {
+			return nil, err
+		}
+	}
+	return func() {
+		s.log(ctx, ws, c.Action, c.SubjectType, c.SubjectID, c.Detail)
+		if after != nil {
+			after()
+		}
+	}, nil
+}
+
+// CheckAssign refuses a role the actor (WithActor) could not give over unitID ("" for the whole
+// workspace) right now: it does not exist, the actor does not manage roles, or the host's MayGrant
+// says no. An invitation that carries the role asks when it is sent and again when it is accepted.
+func (s *Service) CheckAssign(ctx context.Context, ws, roleID, unitID string) error {
+	ok, err := s.Allowed(ctx, ws, actorOf(ctx), ManageRoles)
+	if err != nil {
 		return err
 	}
-	s.log(ctx, ws, c.Action, c.SubjectType, c.SubjectID, c.Detail)
-	if after != nil {
-		after()
+	if !ok {
+		return fmt.Errorf("%w: only an owner or admin can give out roles", ErrNotAllowed)
 	}
-	return nil
+	role, err := s.role(ctx, ws, roleID)
+	if err != nil {
+		return err
+	}
+	if unitID != "" {
+		if _, err := s.team(ctx, ws, unitID); err != nil {
+			return err
+		}
+	}
+	return s.mayGrant(ctx, ws, role.Permissions, unitID)
+}
+
+// AssignInTx is AssignIn inside the caller's transaction, for something that gives roles as part of
+// a larger change. done, when not nil, records and announces it: run it once tx is committed.
+func (s *Service) AssignInTx(ctx context.Context, tx *gorm.DB, ws, roleID, subjectType, subjectID, unitID string) (done func(), err error) {
+	var role *Role
+	logged, err := s.writeIn(ctx, tx, ws, func(t *Service) (c Change, err error) {
+		c, role, err = t.assign(ctx, ws, roleID, subjectType, subjectID, unitID)
+		return c, err
+	})
+	if err != nil || logged == nil {
+		return nil, err
+	}
+	return func() { logged(); s.tellAssigned(ctx, ws, role, subjectType, subjectID) }, nil
 }
 
 // SetKind changes what kind of unit a team is.

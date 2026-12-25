@@ -43,6 +43,7 @@ var OpenRoutes = []OpenRoute{
 	{Prefix: "/apps/identity/sso/saml/", Reason: "SAML metadata, assertion consumer and single logout: the identity provider calls them"},
 	{Prefix: "/apps/identity/sso/recovery/", Methods: post, Reason: "single sign-on recovery by DNS"},
 	{Prefix: "/apps/identity/invitations/", Methods: get, Reason: "an invitation's details: the token is the credential; accepting needs a session"},
+	{Prefix: "/apps/identity/invitations/register", Methods: post, Reason: "joining from an invitation with a new account: the token is the credential"},
 	{Prefix: "/apps/identity/legal", Methods: get, Reason: "the legal documents in force, for the sign-up form; /legal/status checks its own session"},
 	{Prefix: "/apps/identity/account/export/download", Methods: get, Reason: "a data export's single-use link: the token is the credential"},
 }

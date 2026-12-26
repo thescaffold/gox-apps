@@ -128,6 +128,17 @@ func (s *Service) Activity(ctx context.Context, ws string, limit int) ([]Event, 
 	return out, err
 }
 
+// PurgeActivity deletes at most limit entries of the audit trail, of any workspace, from before
+// cutoff, and returns how many: a host that keeps it for a limited time repeats it until it answers
+// fewer than limit.
+func (s *Service) PurgeActivity(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit < 1 {
+		return 0, fmt.Errorf("%w: a batch has at least one entry", ErrInvalid)
+	}
+	res := s.DB.WithContext(ctx).Exec(`DELETE FROM "IdentityOrgEvents" WHERE id IN (SELECT id FROM "IdentityOrgEvents" WHERE created_at < ? ORDER BY created_at LIMIT ?)`, cutoff, limit)
+	return res.RowsAffected, res.Error
+}
+
 // Service is the organisation store.
 type Service struct{ DB *gorm.DB }
 

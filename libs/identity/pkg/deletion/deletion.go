@@ -156,7 +156,7 @@ func Reopen(ctx context.Context, db *gorm.DB, userID string, now time.Time) (boo
 // IdentityRoleAssignments); a test holds that to the schema.
 var personRows = []string{
 	"IdentityApiKeys", "IdentityAttributes", "IdentityDeviceSessions", "IdentityDevices",
-	"IdentityInvites", "IdentityMfaChallenges", "IdentityMfaFactors", "IdentityMfaRecoveryCodes",
+	"IdentityInvites", "IdentityMfaChallenges", "IdentityMfaFactors", "IdentityMfaRecoveryCodes", "IdentityMfaResets",
 	"IdentityPermissions", "IdentityProviders", "IdentityPushTokens", "IdentityTeamMembers",
 	"IdentityTokens", "IdentityUserClientWorkspaces", "IdentityUserKeys", "IdentityExports", "IdentityKnownDevices", "IdentityPhones", "IdentityHandoffs",
 }

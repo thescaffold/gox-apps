@@ -111,6 +111,8 @@ var Migrations = []sql.Migration{
 	&migrations.CreateIdentityHandoffs{},
 	&migrations.UsersByEmail{},
 	&migrations.OpenInvitationsByEmail{},
+	// Whose second factor was reset (mfa.Reset).
+	&migrations.CreateIdentityMfaResets{},
 }
 
 type AppModule struct{}

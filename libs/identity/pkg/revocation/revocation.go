@@ -53,6 +53,13 @@ func EndAll(ctx context.Context, tx *gorm.DB, userID, reason string) error {
 	return (&Store{DB: tx}).RevokeUser(ctx, userID, reason)
 }
 
+// EndOthers signs the person out of every session but sid and the one it was handed over from, in tx.
+// A session's tokens end with it.
+func EndOthers(ctx context.Context, tx *gorm.DB, userID, sid string) error {
+	return tx.WithContext(ctx).Exec(`DELETE FROM "IdentityDeviceSessions" WHERE "user_id" = ? AND "id" <> ?
+		AND "id" <> COALESCE((SELECT "handed_from" FROM "IdentityDeviceSessions" WHERE "id" = ? AND "user_id" = ?), '')`, userID, sid, sid, userID).Error
+}
+
 // Revoked reports whether a token issued at iatMs for userID is refused.
 func (s *Store) Revoked(ctx context.Context, userID string, iatMs int64) bool {
 	return s.RevokedIn(ctx, userID, "", iatMs)

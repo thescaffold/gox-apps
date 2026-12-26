@@ -63,6 +63,9 @@ func (c *AuthController) Refresh(dto *RefreshDto) types.Output {
 	}
 
 	sid, _ := claims["sid"].(string) // the device session it belongs to, kept (V0-15)
+	if c.usernameOver(u, sid) {
+		return refuse()
+	}
 	// The workspace may ask more of the session now than when it signed in (pkg/entry): say so,
 	// before the token is spent.
 	if err := c.auth.MayOpen(context.Background(), u, workspaceID, sid); err != nil {

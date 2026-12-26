@@ -306,7 +306,7 @@ func TestHandoff_NothingSignsInAwayFromHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]bool{"login": true, "initiate": true, "verify": true, "secret": true, "secret/initial": true, "otp": true, "otp/verify": true,
-		"sso/start": true, "invitations/register": true, "reset-secret/initiate": true, "reset-secret/verify": true, "reset-secret/update": true}
+		"username/login": true, "username/pin": true, "username/pin/change": true, "sso/start": true, "invitations/register": true, "reset-secret/initiate": true, "reset-secret/verify": true, "reset-secret/update": true}
 	for _, r := range routes {
 		path := strings.Trim(r.Path, "/")
 		home := false

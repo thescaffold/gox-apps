@@ -98,7 +98,12 @@ func (c *AuthController) bootstrapDevice(userId, clientId, userAgent, wantDevice
 			return "", ""
 		}
 	}
-	exp := time.Now().UTC().Add(deviceLife)
+	exp := time.Now().UTC().Add(from.life())
+	if from.Username {
+		if err := c.aloneOn(dev.Id, userId); err != nil {
+			return dev.Id, ""
+		}
+	}
 	client := clientId
 	var cp *string
 	if client != "" {

@@ -30,6 +30,9 @@ type signInOrigin struct {
 	SAML *ssoSession `json:"l,omitempty"`
 	// Handed is the session it was handed over from (handoff.go).
 	Handed string `json:"h,omitempty"`
+	// Username: made with a username and PIN (username.go). Keep: the person's own browser.
+	Username bool `json:"u,omitempty"`
+	Keep     bool `json:"k,omitempty"`
 }
 
 func (o signInOrigin) carry() string {

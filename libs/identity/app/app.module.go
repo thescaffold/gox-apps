@@ -113,6 +113,9 @@ var Migrations = []sql.Migration{
 	&migrations.OpenInvitationsByEmail{},
 	// Whose second factor was reset (mfa.Reset).
 	&migrations.CreateIdentityMfaResets{},
+	// Accounts with a username and PIN, and no email address (pkg/username).
+	&migrations.CreateIdentityUsernames{},
+	&migrations.UsersWithoutEmail{},
 }
 
 type AppModule struct{}

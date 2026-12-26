@@ -23,6 +23,12 @@ var ROUTES = router.ForRoutes(
 	router.Post("/verify", []any{AuthController{}, "Verify"}, signIn()...),
 	router.Post("/secret", []any{AuthController{}, "Secret"}, signIn()...),
 	router.Post("/login", []any{AuthController{}, "Login"}, signIn()...),
+	// A username and PIN, at the workspace's own address (pkg/username, username.go).
+	router.Get("/username/available", []any{AuthController{}, "UsernameAvailable"}, requestInfo()...),
+	router.Post("/username/login", []any{AuthController{}, "UsernameLogin"}, signIn()...),
+	router.Post("/username/pin", []any{AuthController{}, "UsernameFirstPIN"}, signIn()...),
+	router.Post("/username/pin/change", []any{AuthController{}, "UsernameChangePIN"}, append(requireUser(), &entry.AtHome{})...),
+	router.Get("/username", []any{AuthController{}, "UsernameShow"}, requireUser()...),
 	// an email invitation accepted by someone with no account yet (invitation.AllowSignUp)
 	router.Post("/invitations/register", []any{AuthController{}, "InvitationRegister"}, signIn()...),
 	// A native app's way to stay signed in: refresh token in, new access token out.

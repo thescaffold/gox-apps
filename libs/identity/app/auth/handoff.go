@@ -310,7 +310,8 @@ func (c *AuthController) HandoffExchange(dto *HandoffExchangeDto) types.Output {
 	}
 	// Every session of one sign-in names the first one, so that ending it ends them all.
 	first := firstOf(from)
-	origin := signInOrigin{Bound: h.WorkspaceID, SSO: from.SsoWorkspaceId, Proof: from.SsoProof, Handed: first}
+	origin := signInOrigin{Bound: h.WorkspaceID, SSO: from.SsoWorkspaceId, Proof: from.SsoProof, Handed: first,
+		Username: c.hasUsername(u), Keep: true} // no longer than the one it comes from, below
 	if across {
 		origin.Bound = from.BoundWorkspaceId
 	}

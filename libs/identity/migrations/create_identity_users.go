@@ -24,7 +24,7 @@ func (m *CreateIdentityUsers) Run(q *sql.Query) error {
 	for _, idx := range []string{
 		`CREATE INDEX IF NOT EXISTS "idx_identity_users_created_at" ON "IdentityUsers" ("created_at")`,
 		`CREATE INDEX IF NOT EXISTS "idx_identity_users_deleted_at" ON "IdentityUsers" ("deleted_at")`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS "idx_identity_users_email" ON "IdentityUsers" ("email")`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS "idx_identity_users_email" ON "IdentityUsers" ("email") WHERE "email" <> ''`,
 	} {
 		if _, err := q.Exec(idx); err != nil {
 			return err

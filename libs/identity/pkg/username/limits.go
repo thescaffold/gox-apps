@@ -65,8 +65,12 @@ type Try struct {
 	keys              []string
 }
 
-// typed is the name as it is counted, for names of any length.
+// typed is the name as it is counted: as it is looked up (Normal), so that another way to write a
+// name (full-width letters, say) has no tries of its own; anything else cut to the length of one.
 func typed(v string) string {
+	if un, err := Normal(v); err == nil {
+		return un
+	}
 	v = strings.ToLower(strings.TrimSpace(v))
 	if len(v) > maxLength {
 		v = v[:maxLength]

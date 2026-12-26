@@ -262,6 +262,12 @@ func TestUsername_OnePersonIsGuessedAtFiftyTimesADayAtMost(t *testing.T) {
 	if tried != 50 {
 		t.Fatalf("%d guesses were taken", tried)
 	}
+	// Written another way (full-width letters) it is still the same name.
+	for _, un := range []string{"ｅfe.oke", "efe.ｏke", " EFE.oke "} {
+		if rep := w.login(siteFor(w.ws), un, "918374", from{ip: ip()}); rep.code != 429 {
+			t.Fatalf("written %q: %d", un, rep.code)
+		}
+	}
 	// An unknown name runs out in the same way.
 	for range 51 {
 		w.login(siteFor(w.ws), "nobody.here", "918374", from{ip: ip()})

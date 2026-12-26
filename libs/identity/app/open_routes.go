@@ -23,6 +23,9 @@ var (
 // a host's gateway what to let through.
 var OpenRoutes = []OpenRoute{
 	{Prefix: "/apps/identity/login", Methods: post, Reason: "password sign-in"},
+	{Prefix: "/apps/identity/username/available", Methods: get, Reason: "whether this address signs people in with a username"},
+	{Prefix: "/apps/identity/username/login", Methods: post, Reason: "sign-in with a username and PIN"},
+	{Prefix: "/apps/identity/username/pin", Methods: post, Reason: "the person's own PIN in place of the one given, with the login's ticket; /username/pin/change checks its own session"},
 	{Prefix: "/apps/identity/initiate", Methods: post, Reason: "sign-up: the code to the address"},
 	{Prefix: "/apps/identity/verify", Methods: post, Reason: "sign-up: the code"},
 	{Prefix: "/apps/identity/secret", Methods: post, Reason: "sign-up: the password (/secret), and an initial password changed with POST /login's ticket (/secret/initial); /secret/change checks its own session"},

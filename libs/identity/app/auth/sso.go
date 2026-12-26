@@ -172,6 +172,10 @@ type SsoConnectionDto struct {
 	// SignRequests (SAML) signs the AuthnRequests with the service provider's key; nil keeps
 	// what was set (a new connection follows the IdP's WantAuthnRequestsSigned).
 	SignRequests *bool `json:"signRequests"`
+	// EnforceOnly, with Enforce false, stops requiring single sign-on and changes nothing else. The
+	// other fields are not read and the provider is not asked, so it works while the provider is down
+	// or a claimed domain is no longer verified.
+	EnforceOnly bool `json:"enforceOnly"`
 }
 
 // SsoSpKeyDto carries POST /sso/connection/sp-key {action}: "rotate" stages a next key
@@ -900,6 +904,9 @@ func (c *AuthController) SsoPutConnection(dto *SsoConnectionDto) types.Output {
 		return response.Forbidden(title, "only company admins can manage single sign-on")
 	}
 	ctx := context.Background()
+	if dto.EnforceOnly {
+		return c.ssoStopEnforcing(ctx, dto, title)
+	}
 	dir := sso.CurrentDirectory()
 	if dir == nil {
 		return response.Error(title, "single sign-on is not configured on this server", 503)
@@ -1025,6 +1032,27 @@ func (c *AuthController) SsoPutConnection(dto *SsoConnectionDto) types.Output {
 	}
 
 	if err := c.ssoStore.Save(sso.WithActor(ctx, dto.Ctx.UserID), conn); err != nil {
+		return response.InternalServerError(title, "could not save")
+	}
+	v := connectionView(conn)
+	for k, x := range c.keyView(ctx, conn.WorkspaceID, conn) {
+		v[k] = x
+	}
+	v["configured"] = true
+	return response.Success(v, title, "saved", nil)
+}
+
+// ssoStopEnforcing is SsoPutConnection with EnforceOnly. Requiring single sign-on always goes the
+// long way, which checks that it works.
+func (c *AuthController) ssoStopEnforcing(ctx context.Context, dto *SsoConnectionDto, title string) types.Output {
+	if dto.Enforce {
+		return response.BadRequest(title, "enforceOnly can only stop requiring single sign-on")
+	}
+	conn, err := c.ssoStore.StopEnforcing(sso.WithActor(ctx, dto.Ctx.UserID), dto.Ctx.WorkspaceID)
+	if errors.Is(err, sso.ErrNotFound) {
+		return response.NotFound(title, "single sign-on is not set up")
+	}
+	if err != nil {
 		return response.InternalServerError(title, "could not save")
 	}
 	v := connectionView(conn)

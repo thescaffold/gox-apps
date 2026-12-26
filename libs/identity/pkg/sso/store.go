@@ -12,6 +12,7 @@ import (
 	"github.com/crewjam/saml"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Directory is what identity needs to know about a company that it cannot
@@ -271,6 +272,31 @@ func (s *Store) Save(ctx context.Context, c *Connection) error {
 		}
 		return changed(ctx, tx, Change{Action: "sso.connection.save", WorkspaceID: c.WorkspaceID, Protocol: c.Protocol, Issuer: c.Issuer, Domains: c.Domains(), Enforce: c.Enforce})
 	})
+}
+
+// StopEnforcing makes single sign-on optional and leaves the rest of the connection as it is. It
+// needs neither the provider nor the domains, so a workspace whose provider is down can let its
+// people in. ErrNotFound when there is no connection; one that is optional already stays so.
+func (s *Store) StopEnforcing(ctx context.Context, workspaceID string) (*Connection, error) {
+	var c Connection
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ?", workspaceID).Take(&c).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		if err != nil || !c.Enforce {
+			return err
+		}
+		c.Enforce, c.UpdatedAt = false, time.Now().UTC()
+		if err := tx.Model(&Connection{}).Where("id = ?", c.ID).Updates(map[string]any{"enforce": false, "updated_at": c.UpdatedAt}).Error; err != nil {
+			return err
+		}
+		return changed(ctx, tx, Change{Action: "sso.connection.save", WorkspaceID: c.WorkspaceID, Protocol: c.Protocol, Issuer: c.Issuer, Domains: c.Domains(), Enforce: false})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 func save(tx *gorm.DB, c *Connection) error {

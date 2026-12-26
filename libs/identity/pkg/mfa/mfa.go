@@ -283,6 +283,10 @@ func (s *Service) RemoveFactor(ctx context.Context, userID, factorID string) err
 // afterFirstFactor gives the person recovery codes when they have none (their
 // first factor was just confirmed). It returns the new codes, or nil.
 func (s *Service) afterFirstFactor(ctx context.Context, tx *gorm.DB, userID string) ([]string, error) {
+	// A reset asked for exactly this.
+	if err := tx.WithContext(ctx).Exec(`DELETE FROM "IdentityMfaResets" WHERE "user_id" = ?`, userID).Error; err != nil {
+		return nil, err
+	}
 	var n int64
 	if err := tx.WithContext(ctx).Model(&RecoveryCode{}).Where(`"user_id" = ?`, userID).Count(&n).Error; err != nil {
 		return nil, err

@@ -39,6 +39,7 @@ var ROUTES = router.ForRoutes(
 	// A sign-in handed over to a workspace's other address (handoff.go; entry.Rules.Handoff).
 	router.Post("/handoff/start", []any{AuthController{}, "HandoffStart"}, requestInfo()...),
 	router.Post("/handoff/approve", []any{AuthController{}, "HandoffApprove"}, append(requireUser(), &entry.FindSite{})...),
+	router.Post("/handoff/link", []any{AuthController{}, "HandoffLink"}, append(requireUser(), &entry.FindSite{})...),
 	router.Post("/handoff/exchange", []any{AuthController{}, "HandoffExchange"}, requestInfo()...),
 	router.Get("/sso/saml/:workspace", []any{AuthController{}, "SsoSamlMetadata"}),
 	router.Post("/sso/saml/:workspace/acs", []any{AuthController{}, "SsoSamlAcs"}),

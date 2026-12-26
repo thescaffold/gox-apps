@@ -50,16 +50,20 @@ func originFrom(carry string) (o signInOrigin, err error) {
 }
 
 // renewSession makes an existing device session a new sign-in's, in one statement: what the
-// last one recorded (its single sign-on, its second step, its workspace) never outlives it.
+// last one recorded (its single sign-on, its second step, its workspace) never outlives it. Under
+// entry.Rules.Across it stays with the sign-in it was opened from while that one lasts: signing in
+// again there, with the workspace's single sign-on say, still ends when the person signs out.
 func (c *AuthController) renewSession(id string, clientID *string, expires time.Time, from signInOrigin) error {
 	s := from.SAML
 	if s == nil {
 		s = &ssoSession{}
 	}
-	return c.db.DB.Exec(`UPDATE "IdentityDeviceSessions" SET "expires_at" = ?, "client_id" = COALESCE(?, "client_id"), "updated_at" = ?,
+	return c.db.DB.Exec(`UPDATE "IdentityDeviceSessions" s SET "expires_at" = ?, "client_id" = COALESCE(?, "client_id"), "updated_at" = ?,
 		"amr" = '', "auth_time" = NULL, "sso_connection_id" = ?, "sso_name_id" = ?, "sso_session_index" = ?,
-		"bound_workspace_id" = ?, "sso_workspace_id" = ?, "sso_proof" = ?, "handed_from" = ? WHERE "id" = ?`,
-		expires, clientID, time.Now().UTC(), s.ConnectionID, s.NameID, s.SessionIndex, from.Bound, from.SSO, from.Proof, from.Handed, id).Error
+		"bound_workspace_id" = ?, "sso_workspace_id" = ?, "sso_proof" = ?,
+		"handed_from" = CASE WHEN ? THEN coalesce((SELECT p."id" FROM "IdentityDeviceSessions" p WHERE p."id" = s."handed_from" AND p."deleted_at" IS NULL), '') ELSE ? END
+		WHERE s."id" = ?`,
+		expires, clientID, time.Now().UTC(), s.ConnectionID, s.NameID, s.SessionIndex, from.Bound, from.SSO, from.Proof, entry.Across() && from.Handed == "", from.Handed, id).Error
 }
 
 // mayOpen reports whether session sid may open workspaceID, and why not.

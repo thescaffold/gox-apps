@@ -42,6 +42,17 @@ func (s *Store) RevokeUser(ctx context.Context, userID, reason string) error {
 		userID, now.UnixMilli(), reason, now).Error
 }
 
+// EndAll signs the person out everywhere, in tx: their sessions on every device, their refresh
+// tokens, a sign-in on its way to another address, and the access tokens already handed out.
+func EndAll(ctx context.Context, tx *gorm.DB, userID, reason string) error {
+	for _, table := range []string{"IdentityDeviceSessions", "IdentityTokens", "IdentityHandoffs", "IdentityPushTokens"} {
+		if err := tx.WithContext(ctx).Exec(`DELETE FROM "`+table+`" WHERE "user_id" = ?`, userID).Error; err != nil {
+			return err
+		}
+	}
+	return (&Store{DB: tx}).RevokeUser(ctx, userID, reason)
+}
+
 // Revoked reports whether a token issued at iatMs for userID is refused.
 func (s *Store) Revoked(ctx context.Context, userID string, iatMs int64) bool {
 	return s.RevokedIn(ctx, userID, "", iatMs)

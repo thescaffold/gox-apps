@@ -14,9 +14,11 @@ import (
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/secret"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/rbac"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/tokenstore"
 	mrand "math/rand"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -221,7 +223,8 @@ func (s *AuthService) IssueAccessToken(u *user.User, clientId, workspaceId strin
 // withSession names the device session in claims ("sid") when there is one, with how its second
 // sign-in step was passed and when ("amr", "auth_time"), so a token re-minted from the session
 // (refresh, a workspace switch) keeps them. "bound" is the one workspace the session opens
-// (pkg/entry), absent when it opens any.
+// (pkg/entry), absent when it opens any. Such a session never carries a platform role: that
+// workspace's identity provider may have made it, or its own domain hold it.
 func (s *AuthService) withSession(claims map[string]any, sid []string) map[string]any {
 	if len(sid) == 0 || sid[0] == "" {
 		return claims
@@ -246,6 +249,9 @@ func (s *AuthService) withSession(claims map[string]any, sid []string) map[strin
 	}
 	if row.Bound != "" {
 		claims["bound"] = row.Bound
+		if roles, ok := claims["roles"].([]string); ok {
+			claims["roles"] = slices.DeleteFunc(roles, rbac.Privileged)
+		}
 	}
 	return claims
 }

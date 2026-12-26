@@ -49,7 +49,11 @@ func (s *AuthService) MayOpen(ctx context.Context, u *user.User, workspaceID, si
 			return errors.New("identity: the second-factor requirement could not be read")
 		}
 		m := &mfa.Service{DB: s.db.DB}
-		if must, err := m.RequiredOf(ctx, workspaceID, u.Id); err != nil || !must {
+		must, err := m.RequiredOf(ctx, workspaceID, u.Id)
+		if err == nil && !must {
+			must, err = m.MustEnrol(ctx, u.Id) // theirs was reset
+		}
+		if err != nil || !must {
 			return err
 		}
 		on, err := m.Enrolled(ctx, u.Id)

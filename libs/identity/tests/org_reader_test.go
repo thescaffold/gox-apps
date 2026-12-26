@@ -28,7 +28,7 @@ func TestOrg_ReaderHook(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	role := e.role(t, ws, "Teacher", "read:apps:notes:*:*:workspace")
+	role := e.role(t, ws, "Teacher")
 	for _, unit := range []string{science, junior, ""} {
 		if err := e.svc.AssignIn(e.ctx, ws, role, org.SubjectUser, pupil, unit); err != nil {
 			t.Fatal(err)

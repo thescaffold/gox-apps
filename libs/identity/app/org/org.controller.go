@@ -70,12 +70,34 @@ func (c *OrgController) admin(ctx ntxctx.NTXContext, action string) (string, typ
 	return ctx.WorkspaceID, nil
 }
 
+// read answers how much of what (orgsvc.ReadMembers, ReadTeams, ReadRoles) the caller may read, and
+// refuses them when it is nothing.
+func (c *OrgController) read(ctx ntxctx.NTXContext, what string) (string, orgsvc.Reach, types.Output) {
+	if what != orgsvc.ReadRoles {
+		if _, bad := c.member(ctx); bad != nil {
+			return "", orgsvc.Reach{}, bad
+		}
+	} else if ctx.UserID == "" || ctx.WorkspaceID == "" {
+		return "", orgsvc.Reach{}, response.Unauthorized(title, "sign in to a workspace first")
+	}
+	r, err := c.svc.Org().Reads(ctxOf(ctx), ctx.WorkspaceID, ctx.UserID, what)
+	switch {
+	case err != nil:
+		return "", r, fail(err)
+	case r.None() && what == orgsvc.ReadRoles:
+		return "", r, response.Forbidden(title, "only an owner or admin can do this")
+	case r.None():
+		return "", r, response.Forbidden(title, "you do not have permission to see this")
+	}
+	return ctx.WorkspaceID, r, nil
+}
+
 func (c *OrgController) Members(dto *Ctx) types.Output {
-	ws, bad := c.member(dto.Ctx)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadMembers)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().Members(ctxOf(dto.Ctx), ws)
+	out, err := c.svc.Org().MembersIn(ctxOf(dto.Ctx), ws, reach)
 	if err != nil {
 		return fail(err)
 	}
@@ -128,11 +150,11 @@ func (c *OrgController) RemoveSeat(dto *SeatRemoveReq) types.Output {
 // --- teams ---
 
 func (c *OrgController) ListTeams(dto *Ctx) types.Output {
-	ws, bad := c.member(dto.Ctx)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadTeams)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().ListTeams(ctxOf(dto.Ctx), ws)
+	out, err := c.svc.Org().ListTeamsIn(ctxOf(dto.Ctx), ws, reach)
 	if err != nil {
 		return fail(err)
 	}
@@ -199,9 +221,12 @@ func (c *OrgController) DeleteTeam(dto *IDReq) types.Output {
 }
 
 func (c *OrgController) TeamMembers(dto *IDReq) types.Output {
-	ws, bad := c.member(dto.Ctx)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadMembers)
 	if bad != nil {
 		return bad
+	}
+	if !reach.Has(dto.Id) { // as one that is not there
+		return fail(orgsvc.ErrNotFound)
 	}
 	out, err := c.svc.Org().TeamMembers(ctxOf(dto.Ctx), ws, dto.Id)
 	if err != nil {
@@ -235,11 +260,11 @@ func (c *OrgController) RemoveTeamMember(dto *MemberRemoveReq) types.Output {
 // --- roles ---
 
 func (c *OrgController) ListRoles(dto *Ctx) types.Output {
-	ws, bad := c.admin(dto.Ctx, orgsvc.ManageRoles)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadRoles)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().ListRoles(ctxOf(dto.Ctx), ws)
+	out, err := c.svc.Org().ListRolesIn(ctxOf(dto.Ctx), ws, reach)
 	if err != nil {
 		return fail(err)
 	}
@@ -282,11 +307,11 @@ func (c *OrgController) DeleteRole(dto *IDReq) types.Output {
 }
 
 func (c *OrgController) Assignments(dto *IDReq) types.Output {
-	ws, bad := c.admin(dto.Ctx, orgsvc.ManageRoles)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadRoles)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().Assignments(ctxOf(dto.Ctx), ws, dto.Id)
+	out, err := c.svc.Org().AssignmentsIn(ctxOf(dto.Ctx), ws, dto.Id, reach)
 	if err != nil {
 		return fail(err)
 	}

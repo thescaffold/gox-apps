@@ -224,9 +224,14 @@ func (s *Service) CreateTeam(ctx context.Context, ws, name, kind, description, p
 
 // ListTeams returns the workspace's teams with member counts, by name.
 func (s *Service) ListTeams(ctx context.Context, ws string) ([]Team, error) {
+	return s.ListTeamsIn(ctx, ws, Reach{All: true})
+}
+
+// ListTeamsIn is ListTeams as far as r reaches.
+func (s *Service) ListTeamsIn(ctx context.Context, ws string, r Reach) ([]Team, error) {
 	var out []Team
 	err := s.DB.WithContext(ctx).Raw(`SELECT t.*, (SELECT count(*) FROM "IdentityTeamMembers" m WHERE m.team_id = t.id) AS members
-		FROM "IdentityTeams" t WHERE t.workspace_id = ? ORDER BY lower(t.name), t.id`, ws).Scan(&out).Error
+		FROM "IdentityTeams" t WHERE t.workspace_id = ? AND (? OR t.id IN ?) ORDER BY lower(t.name), t.id`, ws, r.All, orNone(r.Teams)).Scan(&out).Error
 	if out == nil {
 		out = []Team{}
 	}
@@ -482,11 +487,18 @@ type UnitRole struct {
 
 // Members lists the workspace's people with their teams and directly-held roles.
 func (s *Service) Members(ctx context.Context, ws string) ([]Member, error) {
+	return s.MembersIn(ctx, ws, Reach{All: true})
+}
+
+// MembersIn is Members as far as r reaches: the people of its teams, each with their teams and their
+// roles over teams that are within reach too.
+func (s *Service) MembersIn(ctx context.Context, ws string, r Reach) ([]Member, error) {
 	var people []Person
 	if err := s.DB.WithContext(ctx).Raw(`SELECT u.id AS user_id, u.name AS name, u.email AS email, m.status AS role
 		FROM "IdentityUserClientWorkspaces" m JOIN "IdentityUsers" u ON u.id = m.user_id
 		WHERE m.workspace_id = ? AND m.deleted_at IS NULL AND u.deleted_at IS NULL
-		ORDER BY lower(u.name), u.id`, ws).Scan(&people).Error; err != nil {
+			AND (? OR u.id IN (SELECT user_id FROM "IdentityTeamMembers" WHERE workspace_id = ? AND team_id IN ?))
+		ORDER BY lower(u.name), u.id`, ws, r.All, ws, orNone(r.Teams)).Scan(&people).Error; err != nil {
 		return nil, err
 	}
 	teams := map[string][]string{}
@@ -494,8 +506,10 @@ func (s *Service) Members(ctx context.Context, ws string) ([]Member, error) {
 	if err := s.DB.WithContext(ctx).Raw(`SELECT user_id AS user_id, team_id AS team_id FROM "IdentityTeamMembers" WHERE workspace_id = ? ORDER BY team_id`, ws).Scan(&tm).Error; err != nil {
 		return nil, err
 	}
-	for _, r := range tm {
-		teams[r.UserID] = append(teams[r.UserID], r.TeamID)
+	for _, m := range tm {
+		if r.Has(m.TeamID) {
+			teams[m.UserID] = append(teams[m.UserID], m.TeamID)
+		}
 	}
 	roles := map[string][]string{}
 	unitRoles := map[string][]UnitRole{}
@@ -503,12 +517,13 @@ func (s *Service) Members(ctx context.Context, ws string) ([]Member, error) {
 	if err := s.DB.WithContext(ctx).Raw(`SELECT subject_id AS subject_id, role_id AS role_id, scope_unit_id FROM "IdentityRoleAssignments" WHERE workspace_id = ? AND subject_type = 'user' ORDER BY role_id, scope_unit_id`, ws).Scan(&ra).Error; err != nil {
 		return nil, err
 	}
-	for _, r := range ra {
-		if r.ScopeUnitID != "" {
-			unitRoles[r.SubjectID] = append(unitRoles[r.SubjectID], UnitRole{RoleID: r.RoleID, UnitID: r.ScopeUnitID})
-			continue
+	for _, a := range ra {
+		switch {
+		case a.ScopeUnitID == "":
+			roles[a.SubjectID] = append(roles[a.SubjectID], a.RoleID)
+		case r.Has(a.ScopeUnitID):
+			unitRoles[a.SubjectID] = append(unitRoles[a.SubjectID], UnitRole{RoleID: a.RoleID, UnitID: a.ScopeUnitID})
 		}
-		roles[r.SubjectID] = append(roles[r.SubjectID], r.RoleID)
 	}
 	out := make([]Member, len(people))
 	for i, p := range people {
@@ -738,9 +753,14 @@ func (s *Service) role(ctx context.Context, ws, id string) (*Role, error) {
 
 // ListRoles returns the workspace's custom roles with how many hold each.
 func (s *Service) ListRoles(ctx context.Context, ws string) ([]Role, error) {
+	return s.ListRolesIn(ctx, ws, Reach{All: true})
+}
+
+// ListRolesIn is ListRoles, counting only those who hold a role over a team within r's reach.
+func (s *Service) ListRolesIn(ctx context.Context, ws string, r Reach) ([]Role, error) {
 	var rows []roleRow
-	if err := s.DB.WithContext(ctx).Raw(`SELECT r.*, (SELECT count(DISTINCT (a.subject_type, a.subject_id)) FROM "IdentityRoleAssignments" a WHERE a.role_id = r.id) AS holders
-		FROM "IdentityCustomRoles" r WHERE r.workspace_id = ? ORDER BY lower(r.name), r.id`, ws).Scan(&rows).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Raw(`SELECT r.*, (SELECT count(DISTINCT (a.subject_type, a.subject_id)) FROM "IdentityRoleAssignments" a WHERE a.role_id = r.id AND (? OR a.scope_unit_id IN ?)) AS holders
+		FROM "IdentityCustomRoles" r WHERE r.workspace_id = ? ORDER BY lower(r.name), r.id`, r.All, scopes(r), ws).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]Role, len(rows))
@@ -961,6 +981,19 @@ func (s *Service) UnassignIn(ctx context.Context, ws, roleID, subjectType, subje
 
 // Assignments lists who holds a role, with names.
 func (s *Service) Assignments(ctx context.Context, ws, roleID string) ([]Assignment, error) {
+	return s.AssignmentsIn(ctx, ws, roleID, Reach{All: true})
+}
+
+// scopes is r for scope_unit_id, where "" is the whole workspace and so never within a team's reach.
+func scopes(r Reach) []string {
+	if len(r.Teams) == 0 {
+		return []string{"-"}
+	}
+	return r.Teams
+}
+
+// AssignmentsIn is Assignments of the role over a team within r's reach.
+func (s *Service) AssignmentsIn(ctx context.Context, ws, roleID string, r Reach) ([]Assignment, error) {
 	if _, err := s.role(ctx, ws, roleID); err != nil {
 		return nil, err
 	}
@@ -971,7 +1004,7 @@ func (s *Service) Assignments(ctx context.Context, ws, roleID string) ([]Assignm
 		LEFT JOIN "IdentityUsers" u ON a.subject_type = 'user' AND u.id = a.subject_id
 		LEFT JOIN "IdentityTeams" t ON a.subject_type = 'team' AND t.id = a.subject_id
 		LEFT JOIN "IdentityTeams" w ON a.scope_unit_id <> '' AND w.id = a.scope_unit_id
-		WHERE a.role_id = ? AND a.workspace_id = ? ORDER BY a.subject_type, lower(COALESCE(u.name, t.name, '')), a.subject_id, a.scope_unit_id`, roleID, ws).Scan(&out).Error
+		WHERE a.role_id = ? AND a.workspace_id = ? AND (? OR a.scope_unit_id IN ?) ORDER BY a.subject_type, lower(COALESCE(u.name, t.name, '')), a.subject_id, a.scope_unit_id`, roleID, ws, r.All, scopes(r)).Scan(&out).Error
 	return out, err
 }
 

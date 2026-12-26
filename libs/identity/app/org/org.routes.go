@@ -7,7 +7,8 @@ import (
 
 // Every route needs a verified user token, and the workspace comes from its
 // claims, never from the request. Reading teams and people is open to any member
-// of the workspace; changing them, and all of roles, needs an owner or admin.
+// of the workspace; changing them, and all of roles, needs an owner or admin. A
+// host can narrow who reads what, down to some teams (orgsvc.SetReader).
 //
 //	GET    /org/members                              people with their teams and roles
 //	GET    /org/catalog                              apps and actions a role can grant (admin)

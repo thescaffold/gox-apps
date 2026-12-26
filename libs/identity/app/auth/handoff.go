@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/url"
 	"time"
 
 	"github.com/awesome-goose/goose/types"
 	identitydevicesession "github.com/thescaffold/gox-apps/libs/identity/app/devicesession"
+	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/abuse"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
@@ -33,6 +35,19 @@ import (
 //
 // The session made opens that workspace only, keeps what the first one proved (single sign-on,
 // second factor), and ends with it: signing out of either signs out of both.
+//
+// Under Rules.Across a person also goes from one workspace to another of theirs. The address they
+// want asks for the handover and names the one they are signed in at:
+//
+//	POST /handoff/start     {clientId, challenge, from}  at the workspace wanted  → {url}  (?request=&to=)
+//	POST /handoff/approve   {request, workspaceId}       where they are signed in → {url}  (#code=)
+//	POST /handoff/exchange  {code, verifier}             at the workspace wanted  → a session
+//
+// Approving names the workspace the page showed, so a request made for another is not approved by
+// it. The session made there is the person's own, like the one it came from, and every session of
+// one sign-in names the first (handed_from): signing out of any ends them all. A second step the
+// workspace asks for is asked there, as after a password; one that requires its own single
+// sign-on, or a session made by another workspace's, is refused and the person signs in there.
 
 const (
 	handoffTTL     = 10 * time.Minute // to sign in at Home
@@ -48,6 +63,9 @@ type HandoffStartDto struct {
 	Site      entry.Site        `context:"site"`
 	ClientId  string            `json:"clientId"  binding:"required"`
 	Challenge string            `json:"challenge" binding:"required"`
+	// From is where the person is signed in already (entry.Rules.Across): a workspace's id, or
+	// "host" for the host's own address.
+	From string `json:"from"`
 }
 
 // HandoffApproveDto carries POST /handoff/approve.
@@ -55,6 +73,8 @@ type HandoffApproveDto struct {
 	Ctx     ntxctx.NTXContext `context:"ntx"`
 	Site    entry.Site        `context:"site"`
 	Request string            `json:"request" binding:"required"`
+	// WorkspaceId is the workspace to go on to when it is not this address's (entry.Rules.Across).
+	WorkspaceId string `json:"workspaceId"`
 }
 
 // HandoffExchangeDto carries POST /handoff/exchange.
@@ -77,6 +97,17 @@ func handsTo(ctx context.Context, workspaceID, origin string) (bool, error) {
 	return entry.Current().Handoff(ctx, workspaceID, origin)
 }
 
+// mayArrive is MayOpen for a session about to be made at the workspace's own sign-in address: a
+// second step it asks for is asked there, so only the other reasons stand in the way.
+func (c *AuthController) mayArrive(ctx context.Context, u *identityuser.User, workspaceID, sid string) error {
+	err := c.auth.MayOpen(ctx, u, workspaceID, sid)
+	var r *entry.Refusal
+	if errors.As(err, &r) && (r.Reason == entry.ReasonSetup || r.Reason == entry.ReasonSecond) {
+		return nil
+	}
+	return err
+}
+
 func codeHash(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])
@@ -89,7 +120,10 @@ func handoffGone(title string) types.Output {
 // HandoffStart is POST /handoff/start, at the address that needs a session.
 func (c *AuthController) HandoffStart(dto *HandoffStartDto) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, dto.Ctx.Preference)
-	if !c.handoffReady() || dto.Site.WorkspaceID == "" || !dto.Site.Away() {
+	// At an address of the workspace's own people sign in at its Home; anywhere else, only
+	// someone signed in at another address has something to hand over.
+	across := entry.Across() && !dto.Site.Away() && dto.From != "" && dto.From != dto.Site.WorkspaceID
+	if !c.handoffReady() || dto.Site.WorkspaceID == "" || !(dto.Site.Away() || across) {
 		return response.NotFound(title, "sign in at this address")
 	}
 	if out, bad := needClient(title, dto.ClientId); bad {
@@ -107,6 +141,12 @@ func (c *AuthController) HandoffStart(dto *HandoffStartDto) types.Output {
 	} else if !ok {
 		return response.NotFound(title, "sign in at this address")
 	}
+	source, to := dto.Site.Home, ""
+	if across {
+		if source, to = entry.SourceOf(ctx, dto.From), "&to="+url.QueryEscape(dto.Site.WorkspaceID); source == "" || source == dto.Site.Origin {
+			return response.NotFound(title, "sign in at this address")
+		}
+	}
 	id, err := sso.Random(24)
 	if err != nil {
 		return response.InternalServerError(title, "could not start sign-in")
@@ -117,13 +157,18 @@ func (c *AuthController) HandoffStart(dto *HandoffStartDto) types.Output {
 		id, dto.Site.WorkspaceID, dto.Site.Origin, dto.ClientId, dto.Challenge, now.Add(handoffTTL)).Error; err != nil {
 		return response.InternalServerError(title, "could not start sign-in")
 	}
-	return response.Success(map[string]any{"url": dto.Site.Home + entry.HandoffPage() + "?request=" + url.QueryEscape(id)}, title, "ok", nil)
+	return response.Success(map[string]any{"url": source + entry.HandoffPage() + "?request=" + url.QueryEscape(id) + to}, title, "ok", nil)
 }
 
 // HandoffApprove is POST /handoff/approve: the signed-in person goes on to the other address.
 func (c *AuthController) HandoffApprove(dto *HandoffApproveDto) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, dto.Ctx.Preference)
-	if !c.handoffReady() || dto.Site.WorkspaceID == "" || dto.Site.Away() {
+	ws := dto.Site.WorkspaceID
+	across := entry.Across() && dto.WorkspaceId != "" && dto.WorkspaceId != ws
+	if across {
+		ws = dto.WorkspaceId
+	}
+	if !c.handoffReady() || ws == "" || dto.Site.Away() {
 		return response.NotFound(title, "nothing to approve here")
 	}
 	sid := sessionOf(dto.Ctx)
@@ -132,11 +177,14 @@ func (c *AuthController) HandoffApprove(dto *HandoffApproveDto) types.Output {
 		return response.Unauthorized(title, "sign in first")
 	}
 	ctx := context.Background()
-	ws := dto.Site.WorkspaceID
 	if link, _ := c.ucwEntity.First(`"user_id" = ? AND "client_id" = ? AND "workspace_id" = ?`, u.Id, dto.Ctx.ClientID, ws); link == nil {
 		return response.ErrorCode(title, "you are not in this organization", 403, "not_a_member")
 	}
-	if err := c.auth.MayOpen(ctx, u, ws, sid); err != nil {
+	may := c.auth.MayOpen
+	if across {
+		may = c.mayArrive
+	}
+	if err := may(ctx, u, ws, sid); err != nil {
 		if out, ok := refused(title, err); ok {
 			return out
 		}
@@ -157,6 +205,10 @@ func (c *AuthController) HandoffApprove(dto *HandoffApproveDto) types.Output {
 	if origin == "" {
 		return handoffGone(title)
 	}
+	// From another workspace, only to the address people sign in at: its own domain asks there.
+	if across && origin != entry.OriginOf(ctx, ws) {
+		return handoffGone(title)
+	}
 	// The address may have stopped being the workspace's since: send nobody there.
 	if ok, err := handsTo(ctx, ws, origin); err != nil || !ok {
 		return handoffGone(title)
@@ -168,7 +220,8 @@ func (c *AuthController) HandoffApprove(dto *HandoffApproveDto) types.Output {
 func (c *AuthController) HandoffExchange(dto *HandoffExchangeDto) types.Output {
 	pref := dto.Ctx.Preference
 	title := c.lang.Translate("apps.identity.app.title", nil, pref)
-	if !c.handoffReady() || dto.Site.WorkspaceID == "" || !dto.Site.Away() {
+	across := !dto.Site.Away() // from another workspace, to the address people sign in at
+	if !c.handoffReady() || dto.Site.WorkspaceID == "" || (across && !entry.Across()) {
 		return handoffGone(title)
 	}
 	ctx := context.Background()
@@ -188,7 +241,8 @@ func (c *AuthController) HandoffExchange(dto *HandoffExchangeDto) types.Output {
 		return response.ErrorCode(title, "this sign-in was started in another browser; start again here", 401, "handoff_other_browser")
 	}
 	// The session it comes from, as it is now: signed out since, there is nothing to hand over.
-	from, _ := c.deviceSessionEntity.First(`"id" = ? AND "user_id" = ? AND ("expires_at" IS NULL OR "expires_at" > timezone('UTC', now()))`, h.SessionID, h.UserID)
+	from, _ := c.deviceSessionEntity.First(`"id" = ? AND "user_id" = ? AND ("expires_at" IS NULL OR "expires_at" > timezone('UTC', now()))
+		AND ("handed_from" = '' OR EXISTS (SELECT 1 FROM "IdentityDeviceSessions" p WHERE p."id" = "IdentityDeviceSessions"."handed_from" AND p."deleted_at" IS NULL))`, h.SessionID, h.UserID)
 	u, _ := c.userEntity.First(`"id" = ?`, h.UserID)
 	if from == nil || u == nil || !c.usable(u.Id) {
 		return handoffGone(title)
@@ -196,13 +250,25 @@ func (c *AuthController) HandoffExchange(dto *HandoffExchangeDto) types.Output {
 	if link, _ := c.ucwEntity.First(`"user_id" = ? AND "client_id" = ? AND "workspace_id" = ?`, u.Id, h.ClientID, h.WorkspaceID); link == nil {
 		return response.ErrorCode(title, "you are not in this organization", 403, "not_a_member")
 	}
-	if err := c.auth.MayOpen(ctx, u, h.WorkspaceID, from.Id); err != nil {
+	may := c.auth.MayOpen
+	if across {
+		may = c.mayArrive
+	}
+	if err := may(ctx, u, h.WorkspaceID, from.Id); err != nil {
 		if out, ok := refused(title, err); ok {
 			return out
 		}
 		return response.InternalServerError(title, "could not check this sign-in")
 	}
-	origin := signInOrigin{Bound: h.WorkspaceID, SSO: from.SsoWorkspaceId, Proof: from.SsoProof, Handed: from.Id}
+	// Every session of one sign-in names the first one, so that ending it ends them all.
+	first := from.Id
+	if from.HandedFrom != "" {
+		first = from.HandedFrom
+	}
+	origin := signInOrigin{Bound: h.WorkspaceID, SSO: from.SsoWorkspaceId, Proof: from.SsoProof, Handed: first}
+	if across {
+		origin.Bound = from.BoundWorkspaceId
+	}
 	if from.SsoConnectionId != "" {
 		origin.SAML = &ssoSession{ConnectionID: from.SsoConnectionId, NameID: from.SsoNameId, SessionIndex: from.SsoSessionIndex}
 	}
@@ -211,11 +277,23 @@ func (c *AuthController) HandoffExchange(dto *HandoffExchangeDto) types.Output {
 		return response.InternalServerError(title, "the sign-in could not be completed")
 	}
 	// The second step passed there counts here, from when it was passed; and no longer life.
-	if err := c.db.DB.Exec(`UPDATE "IdentityDeviceSessions" s SET "amr" = p."amr", "auth_time" = p."auth_time", "expires_at" = LEAST(s."expires_at", p."expires_at")
+	// (Back where the sign-in began, that session is the first one still, and names none.)
+	if err := c.db.DB.Exec(`UPDATE "IdentityDeviceSessions" s SET "amr" = p."amr", "auth_time" = p."auth_time", "expires_at" = LEAST(s."expires_at", p."expires_at"),
+		"handed_from" = CASE WHEN s."handed_from" = s."id" THEN '' ELSE s."handed_from" END
 		FROM "IdentityDeviceSessions" p WHERE s."id" = ? AND p."id" = ?`, sessionID, from.Id).Error; err != nil {
 		return response.InternalServerError(title, "the sign-in could not be completed")
 	}
-	access, refresh, err := c.auth.IssueTokens(u, h.ClientID, h.WorkspaceID, sessionID)
+	if sessionID != first {
+		// This browser's session here was the first of a sign-in of its own: those go with it.
+		if err := c.db.DB.Exec(`UPDATE "IdentityDeviceSessions" SET "handed_from" = ? WHERE "handed_from" = ? AND "user_id" = ? AND "id" <> ?`, first, sessionID, u.Id, first).Error; err != nil {
+			return response.InternalServerError(title, "the sign-in could not be completed")
+		}
+	}
+	workspaceID := h.WorkspaceID
+	if across {
+		workspaceID = c.startWorkspace(u, h.ClientID, sessionID, dto.Site) // another when a second step is still asked for
+	}
+	access, refresh, err := c.auth.IssueTokens(u, h.ClientID, workspaceID, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, "the sign-in could not be completed")
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/awesome-goose/goose/types"
 	identitydevicesession "github.com/thescaffold/gox-apps/libs/identity/app/devicesession"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/pushtoken"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
@@ -151,6 +152,7 @@ func (c *AuthController) AccountSessions(dto *AccountSessionsDto) types.Output {
 		return response.InternalServerError(title, "could not list your sessions")
 	}
 	current := c.currentSession(dto.Ctx, dto.Cookie)
+	rows, current = oneSignIn(rows, current)
 	agents := map[string]string{}
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
@@ -187,6 +189,35 @@ func (c *AuthController) AccountSessions(dto *AccountSessionsDto) types.Output {
 	return response.Success(out, title, "your sessions", nil)
 }
 
+// oneSignIn leaves out sessions that ended with the one they were handed over from (handoff.go)
+// and, under entry.Rules.Across, shows a sign-in once: the first session stands for those opened
+// from it at other addresses, since signing any of them out ends them all.
+func oneSignIn(rows []identitydevicesession.DeviceSession, current string) ([]identitydevicesession.DeviceSession, string) {
+	at := map[string]int{}
+	for i, r := range rows {
+		at[r.Id] = i
+	}
+	for _, r := range rows {
+		i, handed := at[r.HandedFrom]
+		if !handed || !entry.Across() {
+			continue
+		}
+		if first := &rows[i]; r.LastSeenAt != nil && (first.LastSeenAt == nil || r.LastSeenAt.After(*first.LastSeenAt)) {
+			first.LastSeenAt = r.LastSeenAt
+		}
+		if r.Id == current {
+			current = r.HandedFrom
+		}
+	}
+	out := make([]identitydevicesession.DeviceSession, 0, len(rows))
+	for _, r := range rows {
+		if _, handed := at[r.HandedFrom]; r.HandedFrom == "" || (handed && !entry.Across()) {
+			out = append(out, r)
+		}
+	}
+	return out, current
+}
+
 // endSessions signs the given sessions of userID out: their rows go (so their tokens are refused
 // and the devices cannot re-mint) and their devices' push tokens with them.
 func (c *AuthController) endSessions(userID string, rows []identitydevicesession.DeviceSession) error {
@@ -219,10 +250,20 @@ func (c *AuthController) AccountSessionRevoke(dto *AccountSessionDto) types.Outp
 	if row == nil {
 		return response.NotFound(title, "no such session")
 	}
+	here := c.currentSession(dto.Ctx, dto.Cookie)
+	current := row.Id == here
+	if mine, _ := c.deviceSessionEntity.First(`"id" = ? AND "user_id" = ?`, here, dto.Ctx.UserID); mine != nil && entry.Across() {
+		current = current || mine.HandedFrom == row.Id
+	}
 	if err := c.endSessions(dto.Ctx.UserID, []identitydevicesession.DeviceSession{*row}); err != nil {
 		return response.InternalServerError(title, "could not sign that session out")
 	}
-	return response.Success(map[string]any{"id": row.Id, "ended": 1, "current": row.Id == c.currentSession(dto.Ctx, dto.Cookie)}, title, "signed out", nil)
+	if entry.Across() { // the whole sign-in, at every address it was opened at
+		if err := c.endSources([]identitydevicesession.DeviceSession{*row}); err != nil {
+			return response.InternalServerError(title, "could not sign that session out")
+		}
+	}
+	return response.Success(map[string]any{"id": row.Id, "ended": 1, "current": current}, title, "signed out", nil)
 }
 
 // AccountSessionsRevokeOthers is POST /account/sessions/revoke-others: sign out everywhere but
@@ -237,7 +278,12 @@ func (c *AuthController) AccountSessionsRevokeOthers(dto *AccountSessionsDto) ty
 	if keep == "" {
 		return response.BadRequest(title, "this request belongs to no session; sign out everywhere instead")
 	}
-	rows, err := c.deviceSessionEntity.Find(0, 0, `"user_id" = ? AND "id" <> ?`, dto.Ctx.UserID, keep)
+	// The one it was handed over from stays too, or this one would end with it.
+	first := keep
+	if row, _ := c.deviceSessionEntity.First(`"id" = ? AND "user_id" = ?`, keep, dto.Ctx.UserID); row != nil && row.HandedFrom != "" {
+		first = row.HandedFrom
+	}
+	rows, err := c.deviceSessionEntity.Find(0, 0, `"user_id" = ? AND "id" <> ? AND "id" <> ?`, dto.Ctx.UserID, keep, first)
 	if err != nil {
 		return response.InternalServerError(title, "could not sign the other sessions out")
 	}

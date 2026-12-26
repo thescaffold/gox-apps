@@ -87,6 +87,37 @@ type Rules struct {
 	Handoff func(ctx context.Context, workspaceID, origin string) (bool, error)
 	// HandoffPath is the page, at both addresses, a handover goes through ("/handoff" by default).
 	HandoffPath string
+	// Across lets someone signed in at one workspace's address, or at the host's own (Own), go on
+	// to another of their workspaces without signing in again: that address asks for a handover
+	// from the one they are at (POST /handoff/start with from), and gets a session of its own, so
+	// no cookie is shared between addresses. It needs Handoff, which must then answer for every
+	// workspace's Origin too. What the other workspace asks for still has to be met there, and a
+	// session made by one workspace's identity provider goes nowhere else. Signing out of any of
+	// these sessions ends them all.
+	Across bool
+	// Own is the host's own address, for Across; "" when people do not sign in there.
+	Own string
+}
+
+// FromHost is what a handover from the host's own address (Rules.Own) names as its source.
+const FromHost = "host"
+
+// Across reports whether a sign-in can go from one workspace's address to another's.
+func Across() bool {
+	r := Current()
+	return r != nil && r.Across && r.Handoff != nil
+}
+
+// SourceOf is the address a handover comes from: a workspace's by its id, or the host's own
+// (FromHost). "" when there is none.
+func SourceOf(ctx context.Context, from string) string {
+	if from == FromHost {
+		if r := Current(); r != nil {
+			return strings.TrimRight(r.Own, "/")
+		}
+		return ""
+	}
+	return OriginOf(ctx, from)
 }
 
 var (

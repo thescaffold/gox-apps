@@ -13,6 +13,7 @@ import (
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/username"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -181,9 +182,22 @@ func (c *AuthController) MfaVerify(dto *MfaVerifyDto) types.Output {
 	if err != nil {
 		return mfaError(title, mfa.ErrChallengeExpired)
 	}
+	var named *username.Account
+	if from.Username {
+		if named, err = username.New(c.db.DB).Of(context.Background(), c.db.DB, u.Id); errors.Is(err, username.ErrNotFound) {
+			return mfaError(title, mfa.ErrChallengeExpired) // they have an address by now
+		} else if err != nil {
+			return c.busy(title)
+		}
+	}
 	deviceID, sessionID := c.bootstrapDevice(u.Id, done.ClientID, done.UserAgent, cookieValue(dto.Cookie, DeviceCookie), from)
 	if sessionID == "" && from != (signInOrigin{}) {
 		return response.InternalServerError(title, "the sign-in could not be completed")
+	}
+	if named != nil {
+		if err := c.usernameWasIn(context.Background(), named, dto.Ctx, deviceID); err != nil {
+			return c.busy(title)
+		}
 	}
 	_ = c.auth.MarkSession(sessionID, done.Method, c.mfa.Clock())
 	workspaceID := c.startWorkspace(u, done.ClientID, sessionID, dto.Site)
@@ -326,7 +340,7 @@ func (c *AuthController) MfaTotpStart(dto *MfaProofDto) types.Output {
 	if u == nil {
 		return response.Unauthorized(title, "sign in first")
 	}
-	setup, err := c.mfa.StartTOTP(context.Background(), u.Id, issuer(), u.Email)
+	setup, err := c.mfa.StartTOTP(context.Background(), u.Id, issuer(), c.accountName(context.Background(), u))
 	if err != nil {
 		return mfaError(title, err)
 	}
@@ -391,7 +405,7 @@ func (c *AuthController) MfaKeyStart(dto *MfaProofDto) types.Output {
 	if u == nil {
 		return response.Unauthorized(title, "sign in first")
 	}
-	opts, token, err := c.mfa.BeginKey(context.Background(), u.Id, u.Email, u.Name)
+	opts, token, err := c.mfa.BeginKey(context.Background(), u.Id, c.accountName(context.Background(), u), u.Name)
 	if err != nil {
 		return mfaError(title, err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/awesome-goose/goose/types"
 	orgsvc "github.com/thescaffold/gox-apps/libs/identity/pkg/org"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/username"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -101,7 +102,29 @@ func (c *OrgController) Members(dto *Ctx) types.Output {
 	if err != nil {
 		return fail(err)
 	}
+	if err := c.usernames(dto.Ctx, ws, out); err != nil {
+		return fail(err)
+	}
 	return response.Success(out, title, "members", nil)
+}
+
+// usernames adds the usernames of the people who have one, for a caller who may manage them.
+func (c *OrgController) usernames(ctx ntxctx.NTXContext, ws string, members []orgsvc.Member) error {
+	if !username.On() {
+		return nil
+	}
+	if ok, err := c.svc.Org().Allowed(ctxOf(ctx), ws, ctx.UserID, orgsvc.ManageMembers); err != nil || !ok {
+		return err
+	}
+	accounts, err := username.New(c.svc.Org().DB).In(ctxOf(ctx), ws, nil)
+	by := make(map[string]string, len(accounts))
+	for _, a := range accounts {
+		by[a.UserID] = a.Username
+	}
+	for i := range members {
+		members[i].Username = by[members[i].UserID]
+	}
+	return err
 }
 
 func (c *OrgController) Catalog(dto *Ctx) types.Output {

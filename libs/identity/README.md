@@ -180,6 +180,8 @@ Codes sent back with `?error=`: `invalid_request`, `expired`, `denied`, `misconf
 
 An invitation carries a seat and, optionally, roles: `POST /org/invitations {emails, role, roles: [{roleId, unitId}]}`, each over the whole workspace or one unit. Whoever sends it must be able to give each role then (`org.CheckAssign`, and the host's `Rules.MayGrant`) and still when it is accepted; a role that can no longer be given is skipped, the person joins without it, and the accept event lists it in `Skipped`.
 
+`GET /org/invitations` answers the open ones. With `?ended=true` it also answers, as `ended`, the email invitations that expired unanswered in the last 30 days (`invitation.EndedFor`), so they can be sent again.
+
 For a host:
 
 - `SetURL(func(ctx, db, inv, token) string)` says where an invitation opens (a workspace's own address); "" keeps `PUBLIC_BASE_URL/invite/<token>`.

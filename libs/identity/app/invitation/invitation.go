@@ -154,6 +154,8 @@ func fail(err error) types.Output {
 // OpenReq, InviteReq, IDReq, LinkReq and TokenReq are the requests.
 type OpenReq struct {
 	Ctx ntxctx.NTXContext `context:"ntx"`
+	// Ended "true" also answers, as ended, the ones that expired lately without an answer.
+	Ended string `query:"ended"`
 }
 
 type InviteReq struct {
@@ -201,7 +203,13 @@ func (c *InvitationController) Open(dto *OpenReq) types.Output {
 	if err != nil {
 		return fail(err)
 	}
-	return response.Success(map[string]any{"invitations": emails, "link": c.linkView(link)}, title, "invitations", nil)
+	view := map[string]any{"invitations": emails, "link": c.linkView(link)}
+	if dto.Ended == "true" {
+		if view["ended"], err = c.service().Ended(context.Background(), dto.Ctx.WorkspaceID, dto.Ctx.UserID); err != nil {
+			return fail(err)
+		}
+	}
+	return response.Success(view, title, "invitations", nil)
 }
 
 func (c *InvitationController) names(ws, user string) (string, string) {

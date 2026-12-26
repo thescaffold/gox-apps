@@ -435,6 +435,30 @@ func (s *Service) Open(ctx context.Context, ws, actorID string) (emails []Invita
 	return emails, link, nil
 }
 
+// EndedFor is how long Ended goes on listing an invitation after it expired.
+const EndedFor = 30 * 24 * time.Hour
+
+// Ended lists the email invitations that expired in the last EndedFor without an answer (owners and
+// admins), the latest first, so they can be sent again. One that was sent again, was revoked, or
+// whose address is in the workspace by now is left out.
+func (s *Service) Ended(ctx context.Context, ws, actorID string) ([]Invitation, error) {
+	if err := s.admin(ctx, ws, actorID); err != nil {
+		return nil, err
+	}
+	now, out := s.now(), []Invitation{}
+	err := s.DB.WithContext(ctx).Where(`"workspace_id" = ? AND "kind" = ? AND "revoked_at" IS NULL AND "accepted_at" IS NULL AND "expires_at" <= ? AND "expires_at" > ?`, ws, KindEmail, now, now.Add(-EndedFor)).
+		Where(`NOT EXISTS (SELECT 1 FROM "IdentityUserClientWorkspaces" m JOIN "IdentityUsers" u ON u."id" = m."user_id"
+			WHERE m."workspace_id" = ? AND m."deleted_at" IS NULL AND u."deleted_at" IS NULL AND lower(u."email") = "IdentityInvitations"."email")`, ws).
+		Order(`"expires_at" DESC`).Find(&out).Error
+	for i := 0; err == nil && i < len(out); i++ {
+		out[i].Roles, err = s.Named(ctx, ws, out[i].Roles)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Revoke closes an invitation (owners and admins).
 func (s *Service) Revoke(ctx context.Context, ws, actorID, id string) error {
 	if err := s.admin(ctx, ws, actorID); err != nil {

@@ -8,6 +8,8 @@ import (
 	"github.com/awesome-goose/goose/types"
 	"github.com/google/uuid"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/deletion"
+	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/phone"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
@@ -16,7 +18,7 @@ import (
 // CloseAccountDto carries POST /account/close and DELETE /account.
 type CloseAccountDto struct {
 	Ctx ntxctx.NTXContext `context:"ntx"`
-	// Confirm is the account's email address, typed.
+	// Confirm is the account's email address, typed, or the phone number it proved when it has none.
 	Confirm string `json:"confirm" binding:"required"`
 }
 
@@ -34,10 +36,19 @@ func (c *AuthController) CloseAccount(dto *CloseAccountDto) types.Output {
 	if u == nil {
 		return response.Unauthorized(title, "sign in first")
 	}
-	if !strings.EqualFold(strings.TrimSpace(dto.Confirm), u.Email) {
+	ctx := context.Background()
+	if u.Email == "" && c.db != nil {
+		n, err := phone.Of(ctx, c.db.DB, u.Id)
+		if err != nil {
+			return response.InternalServerError(title, "could not check your phone number")
+		}
+		typed, typ, err := identityotp.Normalize(dto.Confirm)
+		if n == nil || err != nil || typ != identityotp.Phone || typed != n.Phone {
+			return response.BadRequest(title, "type your phone number to confirm")
+		}
+	} else if !strings.EqualFold(strings.TrimSpace(dto.Confirm), u.Email) {
 		return response.BadRequest(title, "type your email address to confirm")
 	}
-	ctx := context.Background()
 	owned, err := deletion.SoleOwnerOf(ctx, u.Id)
 	if err != nil {
 		return response.InternalServerError(title, "could not check the workspaces you own")

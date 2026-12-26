@@ -504,7 +504,7 @@ func (s *Service) Leave(ctx context.Context, tx *gorm.DB, userID, email string) 
 	if res.RowsAffected == 0 {
 		return ErrNotFound
 	}
-	set, args := `"type" = 'phone'`, []any{}
+	set, args := `"type" = 'phone', "phone" = (SELECT p."phone" FROM "IdentityPhones" p WHERE p."user_id" = "IdentityUsers"."id")`, []any{}
 	if email != "" {
 		var n int64
 		if err := tx.Raw(`SELECT count(*) FROM "IdentityUsers" WHERE (lower("email") = ? OR lower("ref") = ?) AND "id" <> ?`, email, email, userID).Scan(&n).Error; err != nil {

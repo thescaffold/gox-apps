@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/thescaffold/gox-apps/libs/identity/app/auth"
@@ -15,6 +16,7 @@ import (
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/phone"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/username"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"gorm.io/gorm"
@@ -477,5 +479,31 @@ func TestUsername_BroughtBackWithANewPIN(t *testing.T) {
 	}
 	if rep := w.login(siteFor(w.ws), a.Username, w.give(a), from{ip: ip()}); rep.code != 403 {
 		t.Fatalf("with a new one: %d", rep.code)
+	}
+}
+
+func TestUsername_APhoneNumberAloneClosesTheAccount(t *testing.T) {
+	w := usernameRig(t)
+	ctx := context.Background()
+	a := w.make("Musa Bello", "")
+	number := fmt.Sprintf("+23480%08d", time.Now().UnixNano()%100_000_000)
+	if err := w.r.db.Transaction(func(tx *gorm.DB) error {
+		if err := phone.Claim(ctx, tx, a.UserID, number, time.Now()); err != nil {
+			return err
+		}
+		return w.svc.Leave(ctx, tx, a.UserID, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	closing := func(confirm string) reply {
+		return decode(t, w.r.ctl.CloseAccount(&auth.CloseAccountDto{Ctx: signedIn(a.UserID, w.ws), Confirm: confirm}))
+	}
+	for _, wrong := range []string{"", "+2348000000001"} {
+		if rep := closing(wrong); rep.code != 400 {
+			t.Fatalf("closed by typing %q: %d", wrong, rep.code)
+		}
+	}
+	if rep := closing(number); rep.code != 200 {
+		t.Fatalf("their own number does not close it: %d", rep.code)
 	}
 }

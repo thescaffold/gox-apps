@@ -32,7 +32,7 @@ func (m *CreateIdentityUsernames) Run(q *sql.Query) error {
 	)
 }
 
-// UsersWithoutEmail lets more than one account have no email address (''): an address stays one
+// UsersWithoutEmail lets more than one account have no email address (”): an address stays one
 // account's. It replaces the index of a database made before; a new one has it already.
 type UsersWithoutEmail struct{ sql.BaseMigration }
 

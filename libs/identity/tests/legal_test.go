@@ -100,6 +100,26 @@ func TestLegal_RequiredAppliesToAPasswordlessSignUpOnly(t *testing.T) {
 	}
 }
 
+func TestLegal_StatusTellsAFirstAcceptanceFromANewVersion(t *testing.T) {
+	r := newRig(t)
+	first := func(uid string) any {
+		return decode(t, r.ctl.LegalStatus(&auth.LegalDto{Ctx: signedIn(uid, "")})).data()["first"]
+	}
+	rep, _ := r.signUp(nil)
+	uid := userIDOf(t, rep)
+	if first(uid) != true {
+		t.Fatalf("nothing accepted yet: first = %v", first(uid))
+	}
+	if rep := decode(t, r.ctl.AcceptLegal(&auth.AcceptLegalDto{Ctx: signedIn(uid, ""), Documents: currentPersonDocs()})); rep.code != 200 {
+		t.Fatalf("accept: HTTP %d %v", rep.code, rep.body)
+	}
+	t.Setenv("IDENTITY_LEGAL_TERMS_VERSION", "2099-01-01")
+	t.Setenv("IDENTITY_LEGAL_TERMS_MATERIAL", "2099-01-01")
+	if len(r.due(uid)) != 1 || first(uid) != false {
+		t.Fatalf("a new version: due %v, first = %v", r.due(uid), first(uid))
+	}
+}
+
 func TestLegal_AMaterialNewVersionIsDueAgainAndAccepted(t *testing.T) {
 	r := newRig(t)
 	rep, _ := r.signUp(currentPersonDocs())

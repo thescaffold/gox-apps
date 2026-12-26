@@ -186,6 +186,15 @@ func AcceptedAt(ctx context.Context, db *gorm.DB, subjectType, subjectID, doc st
 	return &t, nil
 }
 
+// Ever reports whether the subject has accepted any version of any document, so
+// a form can tell a first acceptance (an account someone else made) from a new version.
+func Ever(ctx context.Context, db *gorm.DB, subjectType, subjectID string) (bool, error) {
+	var n int64
+	err := db.WithContext(ctx).Raw(`SELECT count(*) FROM "IdentityLegalAcceptances"
+		WHERE "subject_type" = ? AND "subject_id" = ?`, subjectType, subjectID).Scan(&n).Error
+	return n > 0, err
+}
+
 // Due is which of docs the subject has no acceptance of that still counts.
 func Due(ctx context.Context, db *gorm.DB, subjectType, subjectID string, docs []string) ([]Document, error) {
 	out := []Document{}

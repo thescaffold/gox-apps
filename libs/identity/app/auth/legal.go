@@ -18,7 +18,8 @@ import (
 // IDENTITY_LEGAL_REQUIRED=true a sign-up without the current versions is 400
 // terms_required. GET /legal/status names the person's documents they have no
 // acceptance of that still counts (a material new version, or an account made
-// through a provider or SSO); POST /legal/accept records them.
+// through a provider or SSO), and `first` says they never accepted any; POST
+// /legal/accept records them.
 
 // LegalDto carries GET /legal and GET /legal/status.
 type LegalDto struct {
@@ -52,7 +53,11 @@ func (c *AuthController) LegalStatus(dto *LegalDto) types.Output {
 	if err != nil {
 		return response.InternalServerError(title, "the documents you accepted could not be read")
 	}
-	return response.Success(map[string]any{"due": due}, title, "", nil)
+	ever, err := legal.Ever(context.Background(), c.db.DB, legal.SubjectUser, dto.Ctx.UserID)
+	if err != nil {
+		return response.InternalServerError(title, "the documents you accepted could not be read")
+	}
+	return response.Success(map[string]any{"due": due, "first": !ever}, title, "", nil)
 }
 
 // AcceptLegal is POST /legal/accept: the person accepts current versions of

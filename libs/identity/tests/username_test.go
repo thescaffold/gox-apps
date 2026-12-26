@@ -76,6 +76,16 @@ func (w *usernameWorld) login(site entry.Site, un, pin string, f from) reply {
 	return decode(w.r.t, w.r.ctl.UsernameLogin(&auth.UsernameLoginDto{Ctx: ntxctx.NTXContext{IP: f.ip}, Site: site, Username: un, PIN: pin, ClientId: w.r.client, Cookie: f.cookie}))
 }
 
+// wrong counts one wrong try, without the time a PIN takes to check, and says whether it was made.
+func (w *usernameWorld) wrong(un, device, ip string) bool {
+	w.r.t.Helper()
+	ok, _, err := (&username.Limits{DB: w.r.db}).Allow(context.Background(), &username.Try{WorkspaceID: w.ws, Username: un, DeviceID: device, Address: ip})
+	if err != nil {
+		w.r.t.Fatal(err)
+	}
+	return ok
+}
+
 func cookieOf(rep reply) string { c, _, _ := strings.Cut(rep.headers["Set-Cookie"], ";"); return c }
 
 // own signs a in for the first time and chooses pin.
@@ -280,19 +290,308 @@ func TestUsername_OnePersonIsGuessedAtFiftyTimesADayAtMost(t *testing.T) {
 	}
 }
 
-func TestUsername_ManyNetworksRunOutTogetherButTheWorkspacesOwnDoesNot(t *testing.T) {
+// Tries at names that do not exist use up what everybody shares, and refuse nobody who is right: not a
+// class at its first sign-in, nor somebody on a new phone.
+func TestUsername_MadeUpNamesShutNobodyOut(t *testing.T) {
 	w := usernameRig(t)
-	a, school := w.make("Femi Ojo", ""), ip()
+	site, school := siteFor(w.ws), ip()
 	if err := (&username.Limits{DB: w.r.db}).KnowNetwork(context.Background(), w.ws, school); err != nil {
 		t.Fatal(err)
 	}
-	pin := w.give(a)
-	w.r.db.Exec(`INSERT INTO "IdentityRateCounters" ("key", "count", "window_start") VALUES (?, 500, now())`, "pin:"+w.ws+":strangers")
-	if rep := w.login(siteFor(w.ws), a.Username, pin, from{ip: ip()}); rep.code != 429 {
-		t.Fatalf("from a network nobody knows: %d %v", rep.code, rep.body)
+	class := []*username.Account{}
+	pins := map[string]string{}
+	for i := range 4 {
+		a := w.make(fmt.Sprintf("First Timer%c", 'a'+i), "")
+		pins[a.Username] = w.give(a)
+		class = append(class, a)
 	}
-	if rep := w.login(siteFor(w.ws), a.Username, pin, from{ip: school}); rep.code != 403 {
-		t.Fatalf("from the school's: %d %v", rep.code, rep.body)
+	old := w.make("Old Hand", "")
+	w.own(old, ownPIN, from{ip: ip()})
+
+	noise := func(n int, at ...string) {
+		for i := range n {
+			w.wrong(fmt.Sprintf("nonsense%d", i), "", at[i%len(at)])
+		}
+	}
+	noise(205, school)
+	for _, a := range class[:2] {
+		if rep := w.login(site, a.Username, pins[a.Username], from{ip: school}); rep.code != 403 {
+			t.Fatalf("%s at the school: %d %v", a.Username, rep.code, rep.body)
+		}
+	}
+	noise(510, ip(), ip(), ip(), ip())
+	for _, a := range class {
+		if rep := w.login(site, a.Username, pins[a.Username], from{ip: ip()}); rep.code != 403 {
+			t.Fatalf("%s at home: %d %v", a.Username, rep.code, rep.body)
+		}
+	}
+	if rep := w.login(site, old.Username, ownPIN, from{ip: ip()}); rep.code != 200 {
+		t.Fatalf("their own PIN on a new phone: %d %v", rep.code, rep.body)
+	}
+
+	// It is no way round the limits: a name has a few tries left, and as many when it does not exist.
+	taken := func(un string, at func() string) (n int) {
+		for range 30 {
+			if rep := w.login(site, un, "918374", from{ip: at()}); rep.code == 401 {
+				n++
+			} else if rep.code != 429 || codeOf(rep) != "locked" {
+				t.Fatalf("%s: %d %v", un, rep.code, rep.body)
+			}
+		}
+		return n
+	}
+	one := ip()
+	for _, un := range []string{class[0].Username, "nobody.here"} {
+		if n := taken(un, func() string { return one }); n != 3 {
+			t.Errorf("%s: %d tries from one address", un, n)
+		}
+		if n := taken(un, ip); n != 7 {
+			t.Errorf("%s: %d more tries from others", un, n)
+		}
+	}
+	// And at the school, which the tries from elsewhere did not touch.
+	for _, un := range []string{class[0].Username, "nobody.here"} {
+		if n := taken(un, func() string { return school }); n != 10 {
+			t.Errorf("%s: %d tries at the school", un, n)
+		}
+	}
+	// PINs given out there again start it again.
+	if err := (&username.Limits{DB: w.r.db}).KnowNetwork(context.Background(), w.ws, school); err != nil {
+		t.Fatal(err)
+	}
+	if rep := w.login(site, class[0].Username, w.give(class[0]), from{ip: school}); rep.code != 403 {
+		t.Fatalf("with a new PIN: %d", rep.code)
+	}
+}
+
+// Guessing from outside, name by name, does not reach the class at its school.
+func TestUsername_AnOutsiderWhoKnowsTheNamesDoesNotReachTheSchool(t *testing.T) {
+	w := usernameRig(t)
+	school := "2001:db8:1:2::1"
+	if err := (&username.Limits{DB: w.r.db}).KnowNetwork(context.Background(), w.ws, school); err != nil {
+		t.Fatal(err)
+	}
+	a := w.make("Femi Ojo", "")
+	pin := w.give(a)
+	for range 60 {
+		w.wrong(a.Username, "", ip())
+	}
+	if rep := w.login(siteFor(w.ws), a.Username, pin, from{ip: ip()}); rep.code != 429 {
+		t.Fatalf("from outside: %d", rep.code)
+	}
+	// Every phone in a network has an IPv6 address of its own.
+	if rep := w.login(siteFor(w.ws), a.Username, pin, from{ip: "2001:db8:1:2:aaaa::7"}); rep.code != 403 {
+		t.Fatalf("at the school: %d %v", rep.code, rep.body)
+	}
+	// One address cannot use up somebody's day for everywhere.
+	b, one := w.make("Uche Obi", ""), "2001:db8:9:9::"
+	pinB := w.give(b)
+	for i := range 60 {
+		w.r.db.Exec(`UPDATE "IdentityRateCounters" SET "count" = 0 WHERE starts_with("key", ?)`, "pin:"+w.ws+":n:"+b.Username+":at:") // an hour later
+		w.wrong(b.Username, "", fmt.Sprintf("%s%x", one, i+1))
+	}
+	if rep := w.login(siteFor(w.ws), b.Username, pinB, from{ip: ip()}); rep.code != 403 {
+		t.Fatalf("elsewhere after one address tried all day: %d %v", rep.code, rep.body)
+	}
+}
+
+// A pupil's own account is no way to more tries at the others'.
+func TestUsername_SigningInOverAndOverMakesNoMoreTries(t *testing.T) {
+	w := usernameRig(t)
+	site, home := siteFor(w.ws), ip()
+	insider := w.make("Insider Pupil", "")
+	w.own(insider, ownPIN, from{ip: home})
+	browsers := []string{}
+	for range 15 {
+		rep := w.login(site, insider.Username, ownPIN, from{ip: home})
+		if rep.code != 200 {
+			t.Fatalf("their own sign-in: %d", rep.code)
+		}
+		_, id, _ := strings.Cut(cookieOf(rep), "=")
+		browsers = append(browsers, id)
+	}
+	victim := w.make("Victim Pupil", "")
+	w.own(victim, ownPIN, from{ip: ip()})
+	names := []string{victim.Username}
+	for i := range 19 {
+		names = append(names, fmt.Sprintf("classmate%d", i))
+	}
+	taken, most := 0, 0
+	for _, un := range names {
+		n := 0
+		for i := range 45 {
+			if w.wrong(un, browsers[i%len(browsers)], home) {
+				n++
+			}
+		}
+		taken, most = taken+n, max(most, n)
+	}
+	if most > 20 || taken > 450 { // of 900
+		t.Fatalf("%d guesses were taken, up to %d at one person", taken, most)
+	}
+	var known int64
+	w.r.db.Raw(`SELECT count(*) FROM "IdentityUsernamePlaces" WHERE workspace_id = ? AND (place LIKE 'device:%' OR place LIKE 'network:%')`, w.ws).Scan(&known)
+	if known != 6 { // five of the insider's and the victim's
+		t.Fatalf("%d browsers and networks are known", known)
+	}
+	if rep := w.login(site, victim.Username, ownPIN, from{ip: ip()}); rep.code != 200 {
+		t.Fatalf("the victim on a new phone: %d %v", rep.code, rep.body)
+	}
+	if rep := w.login(site, victim.Username, w.give(victim), from{cookie: auth.DeviceCookie + "=" + browsers[0], ip: ip()}); rep.code != 403 {
+		t.Fatalf("the victim on a shared phone: %d %v", rep.code, rep.body)
+	}
+}
+
+func TestUsername_ANetworkIsTheWorkspacesOnceAClassSignedInThere(t *testing.T) {
+	w := usernameRig(t)
+	l, ctx, room := &username.Limits{DB: w.r.db}, context.Background(), ip()
+	spent := func() bool { return !w.wrong("somebody", "", room) } // what tries from outside left of one name
+	for range 50 {
+		w.wrong("somebody", "", ip())
+	}
+	for range 12 { // one person, again and again
+		if err := l.SignedIn(ctx, &username.Try{WorkspaceID: w.ws, Username: "ada", Address: room}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !spent() {
+		t.Fatal("one person made a network the workspace's")
+	}
+	for i := range 10 {
+		if err := l.SignedIn(ctx, &username.Try{WorkspaceID: w.ws, Username: fmt.Sprintf("pupil%d", i), Address: room}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if spent() {
+		t.Fatal("a class did not")
+	}
+}
+
+func TestUsername_AClassGetsItsChallengesFromOneAddress(t *testing.T) {
+	w := usernameRig(t)
+	ask := func(site entry.Site, at string) int {
+		return decode(t, w.r.ctl.PowChallenge(&auth.PowChallengeDto{Ctx: ntxctx.NTXContext{IP: at}, Site: site})).code
+	}
+	refused := func(site entry.Site) (n int) {
+		at := ip()
+		for range 80 {
+			if ask(site, at) != 200 {
+				n++
+			}
+		}
+		return n
+	}
+	if n := refused(siteFor(w.ws)); n != 50 {
+		t.Fatalf("where nobody has a username %d were refused", n)
+	}
+	w.make("Ada Okafor", "")
+	if n := refused(siteFor(w.ws)); n != 0 {
+		t.Fatalf("%d of a class's were refused", n)
+	}
+	if n := refused(apexSite); n != 50 {
+		t.Fatalf("at the host's address %d were refused", n)
+	}
+}
+
+// A second factor is set up and asked for as for anyone, and a sign-in finished with one is a sign-in:
+// the browser is the person's own from then on.
+func TestUsername_ASecondFactor(t *testing.T) {
+	w := usernameRig(t)
+	t.Setenv("IDENTITY_TOKEN_KEY", "0123456789abcdef0123456789abcdef")
+	clk := &clock{t: time.Now().UTC()}
+	svc := w.r.ctl.MfaForTest()
+	svc.Now = clk.now
+	r := &mfaRig{rig: w.r, clk: clk, svc: svc}
+	a := w.make("Ngozi Eze", "")
+	in := w.own(a, ownPIN, from{ip: ip()})
+	ctx := ctxFrom(t, in.data()["accessToken"])
+	start := decode(t, w.r.ctl.MfaTotpStart(&auth.MfaProofDto{Ctx: ctx}))
+	secret, _ := start.data()["secret"].(string)
+	if start.code != 200 || secret == "" || !strings.Contains(fmt.Sprint(start.data()), a.Username) {
+		t.Fatalf("an authenticator app: %d %v", start.code, start.body)
+	}
+	if rep := decode(t, w.r.ctl.MfaTotpConfirm(&auth.MfaTotpConfirmDto{Ctx: ctx, FactorId: start.data()["factorId"].(string), Code: r.code(secret)})); rep.code != 200 {
+		t.Fatalf("its first code: %d %v", rep.code, rep.body)
+	}
+	keys, err := mfa.NewKeys(mfa.KeysConfig{RPID: "app.test", DisplayName: "Test", Origins: []string{"https://app.test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Keys = keys
+	clk.step()
+	step := decode(t, w.r.ctl.MfaStepUp(&auth.MfaDto{Ctx: ctx}))
+	proof, _ := step.data()["challenge"].(string)
+	if rep := decode(t, w.r.ctl.MfaKeyStart(&auth.MfaProofDto{Ctx: ctx, Challenge: proof, Code: r.code(secret)})); rep.code != 200 || !strings.Contains(fmt.Sprint(rep.data()["options"]), a.Username) {
+		t.Fatalf("a passkey: %d %v", rep.code, rep.body)
+	}
+	clk.step()
+	w.r.db.Exec(`UPDATE "IdentityUsernames" SET last_sign_in_at = NULL WHERE user_id = ?`, a.UserID)
+
+	phone := from{ip: ip()}
+	first := w.login(siteFor(w.ws), a.Username, ownPIN, phone)
+	ch, _ := first.data()["challenge"].(string)
+	if first.code != 200 || ch == "" || first.data()["accessToken"] != nil {
+		t.Fatalf("the first step: %d %v", first.code, first.body)
+	}
+	clk.step()
+	done := decode(t, w.r.ctl.MfaVerify(&auth.MfaVerifyDto{Ctx: ntxctx.NTXContext{IP: phone.ip}, Site: siteFor(w.ws), Challenge: ch, Code: r.code(secret)}))
+	if done.code != 200 {
+		t.Fatalf("the second: %d %v", done.code, done.body)
+	}
+	phone.cookie = cookieOf(done)
+	if got, err := w.svc.Of(context.Background(), w.r.db, a.UserID); err != nil || got.LastSignInAt == nil {
+		t.Fatalf("the sign-in was not kept: %+v %v", got, err)
+	}
+	for range 60 {
+		w.wrong(a.Username, "", ip())
+	}
+	if rep := w.login(siteFor(w.ws), a.Username, ownPIN, phone); rep.code != 200 {
+		t.Fatalf("strangers shut them out of their own phone: %d %v", rep.code, rep.body)
+	}
+
+	// Somebody given an address meanwhile does not finish a sign-in with the username.
+	ch, _ = w.login(siteFor(w.ws), a.Username, ownPIN, phone).data()["challenge"].(string)
+	if err := w.r.db.Transaction(func(tx *gorm.DB) error {
+		return w.svc.Leave(context.Background(), tx, a.UserID, "ngozi-"+uuid.NewString()[:8]+"@example.test")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clk.step()
+	if rep := decode(t, w.r.ctl.MfaVerify(&auth.MfaVerifyDto{Site: siteFor(w.ws), Challenge: ch, Code: r.code(secret)})); rep.code != 401 {
+		t.Fatalf("a sign-in begun with the username: %d %v", rep.code, rep.body)
+	}
+}
+
+// A new sheet for a group leaves alone whoever has just chosen their own PIN.
+func TestUsername_APINChosenMeanwhileIsKept(t *testing.T) {
+	w := usernameRig(t)
+	ctx := context.Background()
+	a := w.make("Bisi Alao", "")
+	w.give(a)
+	seen, err := w.svc.Of(ctx, w.r.db, a.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := username.Prepare(*seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.SetOwn(ctx, w.r.db, seen, ownPIN); err != nil {
+		t.Fatal(err)
+	}
+	give := func() error {
+		return w.r.db.Transaction(func(tx *gorm.DB) error { return w.svc.GivePIN(ctx, tx, w.ws, r) })
+	}
+	r.IfStill = true
+	if err := give(); !errors.Is(err, username.ErrChanged) {
+		t.Fatalf("replaced: %v", err)
+	}
+	if rep := w.login(siteFor(w.ws), a.Username, ownPIN, from{ip: ip()}); rep.code != 200 {
+		t.Fatalf("the PIN they chose: %d", rep.code)
+	}
+	r.IfStill = false // asked for by name
+	if err := give(); err != nil {
+		t.Fatal(err)
 	}
 }
 

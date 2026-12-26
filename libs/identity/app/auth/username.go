@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/awesome-goose/goose/types"
@@ -10,6 +12,7 @@ import (
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/account"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/phone"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/username"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
@@ -263,7 +266,6 @@ func (c *AuthController) usernameIn(ctx context.Context, a *username.Account, nt
 		return wrongPIN(title)
 	}
 	from := signInOrigin{Bound: a.WorkspaceID, Username: true, Keep: remember}
-	t := &username.Try{WorkspaceID: a.WorkspaceID, Username: a.Username, Address: address(ntx)}
 	if out, stop := c.secondStep(u, clientID, userAgent, ntx.Preference, from); stop {
 		return out
 	}
@@ -271,7 +273,7 @@ func (c *AuthController) usernameIn(ctx context.Context, a *username.Account, nt
 	if sessionID == "" {
 		return response.InternalServerError(title, "the sign-in could not be completed")
 	}
-	if err := errors.Join((&username.Limits{DB: c.db.DB}).SignedIn(ctx, t, deviceID), username.New(c.db.DB).SignedIn(ctx, u.Id)); err != nil {
+	if err := c.usernameWasIn(ctx, a, ntx, deviceID); err != nil {
 		return c.busy(title)
 	}
 	workspaceID := c.startWorkspace(u, clientID, sessionID, site)
@@ -286,6 +288,28 @@ func (c *AuthController) usernameIn(ctx context.Context, a *username.Account, nt
 		"accessToken":  access,
 		"refreshToken": refresh,
 	}), title, "signed in", nil), deviceID)
+}
+
+// usernameWasIn remembers a finished sign-in: the browser and network, which have tries of their own
+// from now on, and when it was.
+func (c *AuthController) usernameWasIn(ctx context.Context, a *username.Account, ntx ntxctx.NTXContext, deviceID string) error {
+	t := &username.Try{WorkspaceID: a.WorkspaceID, Username: a.Username, Address: address(ntx)}
+	return errors.Join((&username.Limits{DB: c.db.DB}).SignedIn(ctx, t, deviceID), username.New(c.db.DB).SignedIn(ctx, a.UserID))
+}
+
+// accountName is what an authenticator app or a passkey calls the account: its address, or what its
+// person signs in with instead.
+func (c *AuthController) accountName(ctx context.Context, u *identityuser.User) string {
+	if u.Email != "" || c.db == nil {
+		return u.Email
+	}
+	if a, err := username.New(c.db.DB).Of(ctx, c.db.DB, u.Id); err == nil {
+		return a.Username
+	}
+	if n, err := phone.Of(ctx, c.db.DB, u.Id); err == nil && n != nil {
+		return n.Phone
+	}
+	return cmp.Or(strings.TrimSpace(u.Name), "account")
 }
 
 // UsernameChangePIN is POST /username/pin/change: another PIN, for someone who knows the one they

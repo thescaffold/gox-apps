@@ -11,7 +11,8 @@
 //   - A sign-in that fails says the same whether or not there is such a username, and takes as long.
 //   - A PIN given out is six random digits, never an obvious one. It is shown once, kept only as a
 //     hash (PINKeyEnv), good for GivenFor, and replaced by the person's own the first time.
-//   - Wrong tries count against who makes them (limits.go), so that nobody can shut a class out.
+//   - Wrong tries count against who makes them (limits.go), so that going through made-up names, or
+//     guessing from outside, does not shut a class out.
 //   - It is for people who manage nothing. Rules.May says who that is: it is asked when an account is
 //     made and at every sign-in, and the host refuses giving such a person more (HeldBy).
 package username
@@ -390,16 +391,25 @@ func (s *Service) Rename(ctx context.Context, tx *gorm.DB, ws, userID, name stri
 
 // Ready is a PIN made and hashed, for GivePIN: hashing is slow on purpose, so it is done before
 // the transaction. PIN is what to show, once.
-type Ready struct{ UserID, Username, PIN, hash string }
+type Ready struct {
+	UserID, Username, PIN string
+	// IfStill, when set, gives the PIN only to somebody whose PIN is still the one Prepare saw
+	// (ErrChanged): for a group, where whoever has just chosen their own keeps it.
+	IfStill   bool
+	hash, was string
+}
 
-// Prepare makes a PIN for an account.
+// ErrChanged: the account's PIN is no longer the one that was to be replaced (Ready.IfStill).
+var ErrChanged = errors.New("their PIN changed a moment ago")
+
+// Prepare makes a PIN for an account, as Of, In or Named answered it.
 func Prepare(a Account) (Ready, error) {
 	pin, err := GeneratePIN(a.Username)
 	if err != nil {
 		return Ready{}, err
 	}
 	h, err := hashPIN(a.UserID, pin)
-	return Ready{UserID: a.UserID, Username: a.Username, PIN: pin, hash: h}, err
+	return Ready{UserID: a.UserID, Username: a.Username, PIN: pin, hash: h, was: a.PINHash}, err
 }
 
 // GivePIN puts a new PIN in place of whatever the account had, in tx. The person's sessions end, the
@@ -408,11 +418,16 @@ func Prepare(a Account) (Ready, error) {
 func (s *Service) GivePIN(ctx context.Context, tx *gorm.DB, ws string, r Ready) error {
 	tx, now := tx.WithContext(ctx), s.now()
 	res := tx.Exec(`UPDATE "IdentityUsernames" SET "pin_hash" = ?, "pin_given" = true, "pin_expires_at" = ?, "updated_at" = ?
-		WHERE "workspace_id" = ? AND "user_id" = ? AND "username" = ?`, r.hash, now.Add(GivenFor), now, ws, r.UserID, r.Username)
+		WHERE "workspace_id" = ? AND "user_id" = ? AND "username" = ? AND (NOT ? OR "pin_hash" = ?)`, r.hash, now.Add(GivenFor), now, ws, r.UserID, r.Username, r.IfStill, r.was)
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
+		if a, err := s.Of(ctx, tx, r.UserID); err != nil {
+			return err
+		} else if r.IfStill && a.WorkspaceID == ws && a.Username == r.Username {
+			return ErrChanged
+		}
 		return ErrNotFound
 	}
 	on, err := (&mfa.Service{DB: tx}).Enrolled(ctx, r.UserID)

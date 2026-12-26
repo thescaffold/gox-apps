@@ -2,7 +2,7 @@
 // writes CSV that is safe to open in a spreadsheet.
 //
 // The file is not trusted. Read bounds the bytes, the bytes once unzipped, the rows, the columns
-// and the length of a cell; it runs no formula and no macro, follows no link, and writes nothing
+// and the length of a cell, and the time and memory it spends; it runs no formula and no macro, follows no link, and writes nothing
 // to disk.
 package table
 
@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Formats of a Sheet.
@@ -25,10 +26,12 @@ type Limits struct {
 	Rows     int   // rows with something in them, besides the header
 	Columns  int
 	Cell     int // characters in one cell
+	// Time is how long reading an Excel file may take. A small one can be made to take hours.
+	Time time.Duration
 }
 
 // DefaultLimits suit a list someone keeps by hand.
-var DefaultLimits = Limits{Bytes: 5 << 20, Unzipped: 50 << 20, Rows: 5000, Columns: 100, Cell: 2000}
+var DefaultLimits = Limits{Bytes: 5 << 20, Unzipped: 50 << 20, Rows: 5000, Columns: 100, Cell: 2000, Time: 10 * time.Second}
 
 func (l Limits) orDefault() Limits {
 	d := DefaultLimits
@@ -46,6 +49,9 @@ func (l Limits) orDefault() Limits {
 	}
 	if l.Cell <= 0 {
 		l.Cell = d.Cell
+	}
+	if l.Time <= 0 {
+		l.Time = d.Time
 	}
 	return l
 }

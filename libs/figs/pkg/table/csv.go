@@ -89,6 +89,9 @@ func readCSV(data []byte, l Limits) (*Sheet, error) {
 	if err != nil {
 		return nil, err
 	}
+	if bytes.IndexByte(text, '\n') < 0 { // lines ended as old Macs did, which Excel still offers
+		text = bytes.ReplaceAll(text, []byte("\r"), []byte("\n"))
+	}
 	above := 0
 	var delim rune
 	// "sep=;" on the first line is Excel's own way to name the separator.
@@ -149,22 +152,48 @@ func startsFormula(s string) bool {
 	return s != "" && strings.ContainsRune(formulaStart, r)
 }
 
-// Guard is s as a CSV cell no spreadsheet runs as a formula: an apostrophe goes before it when it
-// starts like one. Unguard gives s back.
-func Guard(s string) string {
+// guard puts an apostrophe before s when it starts like a formula.
+func guard(s string) string {
 	if startsFormula(strings.TrimLeft(s, "' \u00a0")) || startsFormula(s) {
 		return "'" + s
 	}
 	return s
 }
 
-// Unguard undoes Guard, so a file written with WriteCSV reads back as it was.
-func Unguard(s string) string {
-	if strings.HasPrefix(s, "'") && Guard(s[1:]) == s {
+func unguard(s string) string {
+	if strings.HasPrefix(s, "'") && guard(s[1:]) == s {
 		return s[1:]
 	}
 	return s
 }
+
+// inParts does f to each part of s that could become a cell of its own: a spreadsheet set to
+// another separator than the comma cuts cells there, whatever quotes the file has.
+func inParts(s string, f func(string) string) string {
+	const cuts = ";\t\r\n|"
+	if !strings.ContainsAny(s, cuts) {
+		return s
+	}
+	var b strings.Builder
+	for {
+		i := strings.IndexAny(s, cuts)
+		if i < 0 {
+			b.WriteString(f(s))
+			return b.String()
+		}
+		b.WriteString(f(s[:i]))
+		b.WriteByte(s[i])
+		s = s[i+1:]
+	}
+}
+
+// Guard is s as a CSV cell no spreadsheet runs as a formula: an apostrophe goes before it when it
+// starts like one, and before any part of it that does after a semicolon, a tab, a bar or a new
+// line. Unguard gives s back.
+func Guard(s string) string { return guard(inParts(s, guard)) }
+
+// Unguard undoes Guard, so a file written with WriteCSV reads back as it was.
+func Unguard(s string) string { return inParts(unguard(s), unguard) }
 
 // WriteCSV writes rows as CSV for a spreadsheet: UTF-8 with the mark that makes Excel read accents
 // right, and every cell guarded (Guard).

@@ -209,22 +209,27 @@ func TestHostileExcel(t *testing.T) {
 		in   []byte
 		code string
 	}{
-		"a zip bomb":               {sheetFile(open+strings.Repeat(" ", 60<<20)+shut, noStrings), TooLarge},
-		"a bomb in the texts":      {sheetFile(good, "<sst>"+strings.Repeat("<si><t/></si>", 1_100_000)+"</sst>"), TooLarge},
-		"a bomb in the styles":     {zipped(part{"xl/workbook.xml", ""}, part{"xl/styles.xml", strings.Repeat(" ", maxPart+1)}), TooLarge},
-		"entities":                 {sheetFile(`<!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;">]>`+open+`<row r="1"><c r="A1" t="inlineStr"><is><t>&b;</t></is></c></row>`+shut, noStrings), ""},
-		"a cell at the far right":  {sheetFile(open+`<row r="1"><c r="XFD1"><v>1</v></c></row>`+shut, noStrings), TooManyCols},
-		"a column past the end":    {sheetFile(open+`<row r="1"><c r="ZZZZZZZ1"><v>1</v></c></row>`+shut, noStrings), Unreadable},
-		"a text that is not there": {sheetFile(open+`<row r="1"><c r="A1" t="s"><v>-5</v></c></row><row r="2"><c r="A2" t="s"><v>99999999999</v></c></row>`+shut, noStrings), ""},
-		"too many rows":            {sheetFile(open+strings.Repeat(`<row><c><v>1</v></c></row>`, 5002)+shut, noStrings), TooManyRows},
-		"a million blank rows":     {sheetFile(open+strings.Repeat(`<row><c s="1"/></row>`, 1_000_000)+shut, noStrings), Empty},
-		"an encrypted part":        {stored, Unsupported},
-		"too many parts":           {many, Unreadable},
-		"not a workbook":           {zipped(part{"word/document.xml", "<w/>"}), Unsupported},
-		"half a file":              {sheetFile(good, noStrings)[:300], Unreadable},
-		"a row past the end":       {sheetFile(open+`<row r="1"><c r="A1"><v>1</v></c></row><row r="9000000000000000000"/>`+shut, noStrings), Unreadable},
-		"no sheets":                {zipped(part{"xl/workbook.xml", "<workbook/>"}), Unreadable},
-		"a size that lies":         {liar, Empty},
+		"a zip bomb":                   {sheetFile(open+strings.Repeat(" ", 60<<20)+shut, noStrings), TooLarge},
+		"a bomb in the texts":          {sheetFile(good, "<sst>"+strings.Repeat("<si><t/></si>", 1_100_000)+"</sst>"), TooLarge},
+		"a bomb in the styles":         {zipped(part{"xl/workbook.xml", ""}, part{"xl/styles.xml", strings.Repeat(" ", maxPart+1)}), TooLarge},
+		"entities":                     {sheetFile(`<!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;">]>`+open+`<row r="1"><c r="A1" t="inlineStr"><is><t>&b;</t></is></c></row>`+shut, noStrings), ""},
+		"a cell at the far right":      {sheetFile(open+`<row r="1"><c r="XFD1"><v>1</v></c></row>`+shut, noStrings), TooManyCols},
+		"a column past the end":        {sheetFile(open+`<row r="1"><c r="ZZZZZZZ1"><v>1</v></c></row>`+shut, noStrings), Unreadable},
+		"a text that is not there":     {sheetFile(open+`<row r="1"><c r="A1" t="s"><v>-5</v></c></row><row r="2"><c r="A2" t="s"><v>99999999999</v></c></row>`+shut, noStrings), ""},
+		"too many rows":                {sheetFile(open+strings.Repeat(`<row><c><v>1</v></c></row>`, 5002)+shut, noStrings), TooManyRows},
+		"blank cells at the far right": {sheetFile(open+strings.Repeat(`<row><c r="XFD1" t="inlineStr"><is><t> </t></is></c></row>`, 100_000)+shut, noStrings), TooLarge},
+		"one long text many times":     {sheetFile(open+`<row>`+strings.Repeat(`<c t="s"><v>0</v></c>`, 16_000)+`</row>`+shut, `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>`+strings.Repeat("a", 100_000)+"</t></si></sst>"), TooLarge},
+		"a text no cell can have":      {sheetFile(open+`<row><c t="s"><v>0</v></c></row>`+shut, "<sst><si><r><t>"+strings.Repeat("a", 100_000)+"</t></r><r><t>"+strings.Repeat("a", 100_000)+"</t></r></si></sst>"), Unreadable},
+		"a long blank many times":      {sheetFile(open+strings.Repeat(`<row><c t="s"><v>0</v></c></row>`, 100_000)+shut, `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t xml:space="preserve">`+strings.Repeat(" ", 30_000)+"</t></si></sst>"), TooLarge},
+		"an endless number format":     {zipped(part{"xl/workbook.xml", ""}, part{"xl/styles.xml", `<styleSheet><numFmts><numFmt numFmtId="200" formatCode="` + strings.Repeat("0", 5000) + `"/></numFmts></styleSheet>`}), Unreadable},
+		"a million blank rows":         {sheetFile(open+strings.Repeat(`<row><c s="1"/></row>`, 1_000_000)+shut, noStrings), Empty},
+		"an encrypted part":            {stored, Unsupported},
+		"too many parts":               {many, Unreadable},
+		"not a workbook":               {zipped(part{"word/document.xml", "<w/>"}), Unsupported},
+		"half a file":                  {sheetFile(good, noStrings)[:300], Unreadable},
+		"a row past the end":           {sheetFile(open+`<row r="1"><c r="A1"><v>1</v></c></row><row r="9000000000000000000"/>`+shut, noStrings), Unreadable},
+		"no sheets":                    {zipped(part{"xl/workbook.xml", "<workbook/>"}), Unreadable},
+		"a size that lies":             {liar, Empty},
 	} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
@@ -250,7 +255,7 @@ func TestWriteCSVIsSafeAndReadsBack(t *testing.T) {
 	rows := [][]string{
 		{"id", "name"},
 		{"=1+1", "+2348035550142"}, {"-5", "@SUM(A1)"}, {"\t=x", " =HYPERLINK(\"http://example.test\")"},
-		{"'=already", "it's"}, {"＝1", "Adébáyọ̀, \"Ṣọlá\""}, {"'quoted", "a\nb"},
+		{"x;=1+1", "a; +b|@c"}, {"'x;'=1", "a\n=1\n\t-2"}, {"'=already", "it's"}, {"＝1", "Adébáyọ̀, \"Ṣọlá\""}, {"'quoted", "a\nb"},
 	}
 	var b bytes.Buffer
 	if err := WriteCSV(&b, rows); err != nil {
@@ -262,8 +267,10 @@ func TestWriteCSVIsSafeAndReadsBack(t *testing.T) {
 	}
 	for _, r := range raw {
 		for _, v := range r {
-			if startsFormula(strings.TrimSpace(v)) {
-				t.Errorf("%q would run", v)
+			for _, x := range strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune(";|\t\n", r) }) {
+				if startsFormula(strings.TrimSpace(x)) {
+					t.Errorf("%q would run", v)
+				}
 			}
 		}
 	}
@@ -313,9 +320,28 @@ func FuzzRead(f *testing.F) {
 func FuzzGuard(f *testing.F) {
 	f.Add("=1")
 	f.Add("''=1")
+	f.Add("a;=1\n'-2")
 	f.Fuzz(func(t *testing.T, s string) {
 		if g := Guard(s); Unguard(g) != s || startsFormula(g) {
 			t.Fatalf("%q guarded as %q reads back %q", s, g, Unguard(g))
 		}
 	})
+}
+
+func TestLinesEndedAsOldMacsDid(t *testing.T) {
+	s, err := Read([]byte("id,name\r1,Ada\r2,Obi\r"), Limits{})
+	if err != nil || len(s.Rows) != 2 || s.Rows[1].Cells[1] != "Obi" || s.Rows[1].Number != 3 {
+		t.Errorf("%+v %v", s, err)
+	}
+}
+
+func TestReadingHasAnEnd(t *testing.T) {
+	file := sheetFile(`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`+strings.Repeat(`<row><c><v>1</v></c></row>`, 4000)+`</sheetData></worksheet>`,
+		`<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+	if _, err := Read(file, Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(file, Limits{Time: time.Nanosecond}); code(err) != TooLarge {
+		t.Errorf("%v", err)
+	}
 }

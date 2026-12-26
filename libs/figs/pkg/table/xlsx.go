@@ -9,6 +9,7 @@ import (
 	"io"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -23,7 +24,19 @@ const (
 	maxStrings = 500_000
 	// maxRow is the last row a sheet can have. The parser counts up to whatever row a file names.
 	maxRow = 1 << 20
+	// maxText and maxFormat are the longest cell and number format Excel itself allows, in bytes
+	// and with room to spare. A sheet names them by number, and the parser copies them for each cell.
+	maxText   = 4 * 32_767
+	maxFormat = 4 * 255
+	// maxRowText is the most text one row can take, which is held at once.
+	maxRowText = 64 << 20
+	// maxWork is the cells and text gone through, in bytes, blank ones and those thrown away too: a
+	// blank cell in the last column makes 16,384 of a row, and costs the file next to nothing.
+	maxWork  = 256 << 20
+	cellWork = 16
 )
+
+var tooMuch = &Error{Code: TooLarge, Message: "the Excel file takes too long to read; copy the list alone into a new file, or save it as CSV"}
 
 var notExcel = &Error{Code: Unreadable, Message: "the Excel file is damaged or is not one; open it and save it again as .xlsx, or as CSV"}
 
@@ -39,7 +52,7 @@ func checkZip(data []byte, l Limits) error {
 	}
 	tooLarge := &Error{Code: TooLarge, Message: fmt.Sprintf("the Excel file is larger than %s once opened; save only the sheet you need, or save it as CSV", size(l.Unzipped))}
 	var total uint64
-	workbook := false
+	workbook, longest := false, 0
 	for _, f := range zr.File {
 		if f.UncompressedSize64 > uint64(l.Unzipped) {
 			return tooLarge
@@ -54,7 +67,22 @@ func checkZip(data []byte, l Limits) error {
 			return tooLarge
 		}
 		if shared {
-			if err := countStrings(f, tooLarge); err != nil {
+			var err error
+			if longest, err = countStrings(f, tooLarge); err != nil {
+				return err
+			}
+		}
+		if name == "xl/styles.xml" {
+			if err := checkFormats(f); err != nil {
+				return err
+			}
+		}
+	}
+	const lastColumn = 16_384
+	if longest*lastColumn > maxRowText {
+		// Any part may be a sheet, whatever its name says.
+		for _, f := range zr.File {
+			if err := checkRows(f, longest); err != nil {
 				return err
 			}
 		}
@@ -65,7 +93,9 @@ func checkZip(data []byte, l Limits) error {
 	return nil
 }
 
-func countStrings(f *zip.File, tooLarge error) error {
+// eachToken gives do the XML tokens of f until the end, an error of do, or something that is not
+// XML, which it answers as notExcel.
+func eachToken(f *zip.File, do func(xml.Token) error) error {
 	r, err := f.Open()
 	if err != nil {
 		return notExcel
@@ -74,7 +104,7 @@ func countStrings(f *zip.File, tooLarge error) error {
 	d := xml.NewDecoder(r)
 	d.Strict = false
 	d.CharsetReader = func(_ string, in io.Reader) (io.Reader, error) { return in, nil }
-	for n := 0; ; {
+	for {
 		t, err := d.RawToken()
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -82,13 +112,70 @@ func countStrings(f *zip.File, tooLarge error) error {
 		if err != nil {
 			return notExcel
 		}
-		// Every element counts: rich text and phonetic runs are kept in memory like the texts.
-		if _, ok := t.(xml.StartElement); ok {
+		if err := do(t); err != nil {
+			return err
+		}
+	}
+}
+
+// countStrings bounds the shared texts and says how long the longest is, in bytes.
+func countStrings(f *zip.File, tooLarge error) (longest int, err error) {
+	n, long := 0, 0
+	err = eachToken(f, func(t xml.Token) error {
+		switch t := t.(type) {
+		case xml.StartElement:
+			// Every element counts: rich text and phonetic runs are kept in memory like the texts.
 			if n++; n > 4*maxStrings {
 				return tooLarge
 			}
+			if t.Name.Local == "si" {
+				long = 0
+			}
+		case xml.CharData:
+			if long += len(t); long > maxText {
+				return notExcel
+			}
+			longest = max(longest, long)
 		}
+		return nil
+	})
+	return longest, err
+}
+
+func checkFormats(f *zip.File) error {
+	return eachToken(f, func(t xml.Token) error {
+		if e, ok := t.(xml.StartElement); ok {
+			for _, a := range e.Attr {
+				if a.Name.Local == "formatCode" && len(a.Value) > maxFormat {
+					return notExcel
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// checkRows refuses a sheet with a row of so many cells that, were each the longest shared text,
+// it would not fit in memory.
+func checkRows(f *zip.File, longest int) error {
+	cells := 0
+	err := eachToken(f, func(t xml.Token) error {
+		if e, ok := t.(xml.StartElement); ok {
+			switch e.Name.Local {
+			case "row":
+				cells = 0
+			case "c":
+				if cells++; cells*longest > maxRowText {
+					return tooMuch
+				}
+			}
+		}
+		return nil
+	})
+	if err == notExcel { // a picture, say; if it is a sheet the parser stops there too
+		return nil
 	}
+	return err
 }
 
 func readXLSX(data []byte, l Limits) (s *Sheet, err error) {
@@ -96,6 +183,7 @@ func readXLSX(data []byte, l Limits) (s *Sheet, err error) {
 	if bytes.Contains(data, oleMagic) {
 		return nil, &Error{Code: Unsupported, Message: "the Excel file has another file or a password in it; save it as CSV"}
 	}
+	end := time.Now().Add(l.Time)
 	if err := checkZip(data, l); err != nil {
 		return nil, err
 	}
@@ -121,6 +209,7 @@ func readXLSX(data []byte, l Limits) (s *Sheet, err error) {
 			visible = append(visible, name)
 		}
 	}
+	work := 0
 	for i, name := range visible {
 		c := &collector{s: &Sheet{Format: XLSX, Name: name, Others: append([]string(nil), visible[i+1:]...)}, l: l}
 		rows, err := f.Rows(name)
@@ -136,6 +225,14 @@ func readXLSX(data []byte, l Limits) (s *Sheet, err error) {
 			if err != nil {
 				rows.Close()
 				return nil, notExcel
+			}
+			work += len(cells) * cellWork
+			for _, v := range cells {
+				work += len(v)
+			}
+			if work > maxWork || time.Now().After(end) {
+				rows.Close()
+				return nil, tooMuch
 			}
 			if err := c.add(n, cells); err != nil {
 				rows.Close()

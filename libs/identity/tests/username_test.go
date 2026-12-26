@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/thescaffold/gox-apps/libs/identity/app/auth"
+	orgapp "github.com/thescaffold/gox-apps/libs/identity/app/org"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/abuse"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
@@ -166,7 +167,7 @@ func TestUsername_AWeakOrRepeatedPINAndASpentTicketAreRefused(t *testing.T) {
 
 func TestUsername_WorksAtItsOwnWorkspaceOnlyAndNeverSaysWhoExists(t *testing.T) {
 	w := usernameRig(t)
-	a := w.make("Chi Obi", "")
+	a := w.make("Chi Obi", "chi."+uuid.NewString()[:8]) // the password form counts tries by name, also those of the last run
 	w.own(a, ownPIN, from{ip: ip()})
 	_, other := w.r.person("elsewhere")
 
@@ -426,6 +427,26 @@ func TestUsername_OnlyForPeopleWhoManageNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	held(a.UserID)
+}
+
+func TestUsername_OnlyWhoManagesPeopleSeesUsernames(t *testing.T) {
+	w := usernameRig(t)
+	a, b := w.make("Kemi Lawal", ""), w.make("Kemi Lawal", "")
+	c := orgapp.NewControllerForTest(org.New(w.r.db))
+	see := func(user string) string {
+		t.Helper()
+		code, body := kbody(c.Members(&orgapp.Ctx{Ctx: ntx(user, w.ws)}))
+		if code != 200 || !strings.Contains(body, a.UserID) {
+			t.Fatalf("%d %s", code, body)
+		}
+		return body
+	}
+	if body := see(w.by); !strings.Contains(body, `"username":"`+a.Username+`"`) || !strings.Contains(body, `"username":"`+b.Username+`"`) {
+		t.Errorf("an admin cannot tell two people of one name apart: %s", body)
+	}
+	if body := see(a.UserID); strings.Contains(body, `"username"`) {
+		t.Errorf("a member reads usernames: %s", body)
+	}
 }
 
 func TestUsername_AnAddressMakesItAnOrdinaryAccount(t *testing.T) {

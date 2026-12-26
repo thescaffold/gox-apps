@@ -488,6 +488,9 @@ type Member struct {
 	Roles []string `json:"roles"` // custom role ids held directly, over the whole workspace
 	// UnitRoles are the roles held directly over one unit.
 	UnitRoles []UnitRole `json:"unitRoles,omitempty"`
+	// Username is what they sign in with instead of an address (pkg/username), for those who manage
+	// people; this package leaves it empty.
+	Username string `json:"username,omitempty"`
 }
 
 // UnitRole is a role held over a unit.

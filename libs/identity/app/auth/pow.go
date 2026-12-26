@@ -7,7 +7,9 @@ import (
 
 	"github.com/awesome-goose/goose/types"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/abuse"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/pow"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/username"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -22,14 +24,26 @@ var limitPow = abuse.Limit{Max: 30, Window: 10 * time.Minute, PerAddress: true}
 
 // PowChallengeDto carries POST /pow/challenge.
 type PowChallengeDto struct {
-	Ctx ntxctx.NTXContext `context:"ntx"`
+	Ctx  ntxctx.NTXContext `context:"ntx"`
+	Site entry.Site        `context:"site"`
 }
 
-// PowChallenge hands out a proof-of-work challenge.
+// PowChallenge hands out a proof-of-work challenge. They are counted by address, but not where people
+// sign in with a username: a class signs in there at once from one address, and one of them asking
+// for challenges would keep the others out. What a challenge costs is its solution.
 func (c *AuthController) PowChallenge(dto *PowChallengeDto) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, dto.Ctx.Preference)
-	if out := c.limitAddress(context.Background(), "pow", dto.Ctx, limitPow, title); out != nil {
-		return out
+	named := false
+	if c.usernamesHere(dto.Site) {
+		var err error
+		if named, err = username.New(c.db.DB).Any(context.Background(), dto.Site.WorkspaceID); err != nil {
+			return c.busy(title)
+		}
+	}
+	if !named {
+		if out := c.limitAddress(context.Background(), "pow", dto.Ctx, limitPow, title); out != nil {
+			return out
+		}
 	}
 	challenge, bits, exp, err := pow.Issue(c.auth.DerivedKey("pow"), time.Now())
 	if err != nil {

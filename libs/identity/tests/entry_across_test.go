@@ -2,15 +2,19 @@ package tests
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thescaffold/gox-apps/libs/identity/app/auth"
 	"github.com/thescaffold/gox-apps/libs/identity/app/user"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/rbac"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/revocation"
+	"github.com/thescaffold/gox-packages/libs/core/events"
 	"github.com/thescaffold/gox-packages/libs/core/utils"
 	"gorm.io/gorm"
 )
@@ -317,6 +321,165 @@ func TestAcross_EachWorkspacesOwnRules(t *testing.T) {
 	id, _ = w.ask(w.third, w.ws)
 	if _, rep := w.allow(home, id, w.third, siteFor(w.ws)); rep.code != 403 || rep.body["code"] != entry.ReasonBound {
 		t.Fatalf("from single sign-on: %d %v", rep.code, rep.body)
+	}
+}
+
+// linkCode is what the refusal of a workspace with a sign-in of its own carries.
+func (w *acrossWorld) linkCode(rep reply, to string) string {
+	w.r.t.Helper()
+	d, _ := rep.body["details"].(map[string]any)
+	at, _ := d["url"].(string)
+	code, ok := strings.CutPrefix(at, siteFor(to).Origin+"/signin/handoff#link=")
+	if rep.code != 403 || !ok {
+		w.r.t.Fatalf("no way to join them: %d %v", rep.code, rep.body)
+	}
+	code, _ = url.QueryUnescape(code)
+	return code
+}
+
+func (w *acrossWorld) link(token, code, verifier string, at entry.Site) reply {
+	return decode(w.r.t, w.r.ctl.HandoffLink(&auth.HandoffLinkDto{Ctx: ctxFrom(w.r.t, token), Site: at, Code: code, Verifier: verifier}))
+}
+
+// Someone sent to a workspace's own single sign-on from their list has one sign-in still.
+func TestAcross_AWorkspacesOwnSignInEndsWithTheRest(t *testing.T) {
+	w := acrossRig(t)
+	w.connect(true)
+	arrive := func(name string) (u *user.User, home, there, code string) {
+		u, _ = w.worker(name)
+		w.belongs(u, w.other)
+		w.belongs(u, w.third)
+		home = access(w.signIn(u, siteFor(w.other)))
+		third := access(w.goTo(home, siteFor(w.other), w.third, ""))
+		id, _ := w.ask(w.ws, w.third)
+		_, rep := w.allow(third, id, w.ws, siteFor(w.third))
+		code = w.linkCode(rep, w.ws)
+		if rep := w.finish(siteFor(w.ws), code, testVerifier); rep.code != 410 {
+			t.Fatalf("the code opened something: %d %v", rep.code, rep.body)
+		}
+		return u, home, access(w.ssoSession(u)), code
+	}
+
+	_, home, there, code := arrive("ada")
+	if rep := w.link(there, code, testVerifier, siteFor(w.ws)); rep.code != 200 {
+		t.Fatalf("join: %d %v", rep.code, rep.body)
+	}
+	if rep := w.link(there, code, testVerifier, siteFor(w.ws)); rep.code != 410 {
+		t.Fatalf("twice: %d", rep.code)
+	}
+	if !w.alive(home) || !w.alive(there) || tokenClaims(t, there)["bound"] != w.ws {
+		t.Fatal("joining changed what the session is")
+	}
+	decode(t, w.r.ctl.Logout(&auth.LogoutDto{Device: "yes", Cookie: w.cookieOf(home)}))
+	if w.alive(home) || w.alive(there) {
+		t.Fatalf("signed out at the first: %v %v", w.alive(home), w.alive(there))
+	}
+	// And from there.
+	_, home, there, code = arrive("bola")
+	w.link(there, code, testVerifier, siteFor(w.ws))
+	decode(t, w.r.ctl.Logout(&auth.LogoutDto{Device: "yes", Cookie: w.cookieOf(there)}))
+	if w.alive(home) || w.alive(there) {
+		t.Fatalf("signed out there: %v %v", w.alive(home), w.alive(there))
+	}
+
+	// Only by the person who came, at that address, with that browser's secret, while the first lasts.
+	_, home, there, code = arrive("chi")
+	_, other, _, _ := arrive("dayo")
+	if rep := w.link(other, code, testVerifier, siteFor(w.ws)); rep.code != 410 || !w.alive(home) {
+		t.Errorf("someone else: %d", rep.code)
+	}
+	_, _, there, code = arrive("efe")
+	if rep := w.link(there, code, "somebody-elses-secret-0123456789abcdefghij", siteFor(w.ws)); rep.code != 401 {
+		t.Errorf("another browser: %d", rep.code)
+	}
+	_, _, there, code = arrive("funmi")
+	if rep := w.link(there, code, testVerifier, siteFor(w.other)); rep.code != 410 {
+		t.Errorf("another address: %d", rep.code)
+	}
+	_, home, there, code = arrive("gbenga")
+	decode(t, w.r.ctl.Logout(&auth.LogoutDto{Device: "yes", Cookie: w.cookieOf(home)}))
+	if rep := w.link(there, code, testVerifier, siteFor(w.ws)); rep.code != 410 || !w.alive(there) {
+		t.Errorf("signed out meanwhile: %d, theirs %v", rep.code, w.alive(there))
+	}
+
+	// A shut workspace gives no way in to join.
+	u, _ := w.worker("hauwa")
+	w.belongs(u, w.other)
+	home = access(w.signIn(u, siteFor(w.other)))
+	id, _ := w.ask(w.ws, w.other)
+	w.shut[w.ws] = true
+	if _, rep := w.allow(home, id, w.ws, siteFor(w.other)); rep.code != 403 || strings.Contains(fmt.Sprint(rep.body), "#link=") {
+		t.Errorf("a shut one: %d %v", rep.code, rep.body)
+	}
+}
+
+// Signing in again where a session was opened from another keeps it in that sign-in.
+func TestAcross_SigningInAgainStaysInTheSignIn(t *testing.T) {
+	w := acrossRig(t)
+	u, _ := w.worker("ada")
+	w.belongs(u, w.other)
+	home := access(w.signIn(u, siteFor(w.other)))
+	there := access(w.goTo(home, siteFor(w.other), w.ws, ""))
+	w.connect(true) // it asks for its own sign-in from now on
+	site := siteFor(w.ws)
+	again := func() string {
+		loc := w.begin(site, "", challengeFor(testVerifier), map[string]any{"email": u.Email})
+		return access(w.exchange(site, codeAt(t, loc, site), testVerifier, w.cookieOf(there)))
+	}
+	renewed := again()
+	if sidOf(t, renewed) != sidOf(t, there) || tokenClaims(t, renewed)["bound"] != w.ws {
+		t.Fatal("not this browser's session there")
+	}
+	decode(t, w.r.ctl.Logout(&auth.LogoutDto{Device: "yes", Cookie: w.cookieOf(home)}))
+	if w.alive(renewed) {
+		t.Fatal("left signed in")
+	}
+}
+
+func TestAcross_GoingOnIsNotANewSignIn(t *testing.T) {
+	t.Setenv(auth.NewDeviceNoticeEnv, "true")
+	w := acrossRig(t)
+	bus, heard := events.NewBus(), &created{}
+	bus.Subscribe("apps.notification.message.new", heard.add)
+	w.r.ctl.SetTrackerForTest(events.NewTrackerService(bus))
+	u, home := w.both("ada")
+	there := access(w.goTo(home, siteFor(w.ws), w.other, ""))
+	w.goTo(there, siteFor(w.other), w.third, "")
+	time.Sleep(200 * time.Millisecond)
+	if n := noticesFor(heard, u.Email); n != 0 {
+		t.Fatalf("%d notices of one sign-in", n)
+	}
+	w.signIn(u, siteFor(w.other)) // another browser
+	time.Sleep(200 * time.Millisecond)
+	if n := noticesFor(heard, u.Email); n != 1 {
+		t.Fatalf("%d notices of a second sign-in, want 1", n)
+	}
+}
+
+// Whoever holds a workspace's own domain sees the tokens used there: none administers the platform.
+func TestHandoff_NoPlatformRoleInASessionForOneWorkspace(t *testing.T) {
+	w := handoffRig(t)
+	u, _ := w.worker("root")
+	w.r.db.Exec(`INSERT INTO "IdentityRoles" ("id", "name", "client_id", "type", "entity_name", "entity_id") VALUES (?, 'global-admin', ?, 'x', 'user', ?)`, utils.Reference("T", 20), w.r.client, u.Id)
+	home := access(w.signIn(u, siteFor(w.ws)))
+	roles := func(token string) string { return fmt.Sprint(tokenClaims(t, token)["roles"]) }
+	if !strings.Contains(roles(home), "global-admin") {
+		t.Fatalf("at their own sign-in: %s", roles(home))
+	}
+	id, _ := w.start(w.away, challengeFor(testVerifier))
+	code, _ := w.approve(home, id, siteFor(w.ws))
+	away := w.finish(w.away, code, testVerifier)
+	if got := roles(access(away)); strings.Contains(got, "global-admin") || !strings.Contains(got, "member") {
+		t.Fatalf("at the workspace's own domain: %s", got)
+	}
+	refresh, _ := away.data()["refreshToken"].(string)
+	if got := roles(refresh); strings.Contains(got, "global-admin") {
+		t.Fatalf("its refresh token: %s", got)
+	}
+	ntx := ctxFrom(t, access(away))
+	t.Setenv("ROOT_USER_ID", u.Id)
+	if rbac.PlatformAdmin(ntx) || !rbac.PlatformAdmin(ctxFrom(t, home)) {
+		t.Fatal("the root account in a session for one workspace")
 	}
 }
 

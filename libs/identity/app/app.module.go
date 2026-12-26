@@ -110,6 +110,7 @@ var Migrations = []sql.Migration{
 	// Handing a sign-in over to a workspace's other address (entry.Rules.Handoff).
 	&migrations.CreateIdentityHandoffs{},
 	&migrations.UsersByEmail{},
+	&migrations.OpenInvitationsByEmail{},
 }
 
 type AppModule struct{}

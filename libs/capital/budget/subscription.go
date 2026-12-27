@@ -123,6 +123,32 @@ func (s *Subscription) AddCard(now time.Time) ([]Event, error) {
 	return out, nil
 }
 
+// Postpone gives the workspace until at least until to pay, for a host that has no way to take a
+// payment meanwhile: a trial or a grace runs on, and one that already halted, or was marked
+// deleted, for want of a payment goes back to its trial or grace. The host must not call it once
+// it has deleted the workspace's data. It reports whether anything changed.
+func (s *Subscription) Postpone(until, now time.Time) ([]Event, bool) {
+	until = until.UTC()
+	switch {
+	case s.State == StateTrial && s.TrialEnds.Before(until):
+		s.TrialEnds, s.Sent = until, nil
+		return nil, true
+	case s.State == StateGrace && s.GraceEnds.Before(until):
+		s.GraceEnds, s.Sent = until, nil
+		return nil, true
+	case s.State != StateHalted && s.State != StateDeleted:
+		return nil, false
+	case s.Cause == CauseTrialEnded:
+		s.State, s.TrialEnds = StateTrial, until
+	case s.Cause == CausePaymentFailed:
+		s.State, s.GraceEnds = StateGrace, until
+	default:
+		return nil, false
+	}
+	s.HaltedAt, s.DeleteAt, s.Cause, s.Sent = time.Time{}, time.Time{}, "", nil
+	return []Event{s.event(EvSubscriptionResumed, now, map[string]any{"reason": "postponed"})}, true
+}
+
 // RenewalFailed records a renewal charge that failed: an active subscription enters the
 // 7-day grace, during which everything keeps running and the host retries (BG-17).
 func (s *Subscription) RenewalFailed(now time.Time) ([]Event, error) {

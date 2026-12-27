@@ -51,6 +51,9 @@ const (
 	// Neither is a deletion: hosts that purge on EvDeleted leave these alone.
 	EvCancelled  = "budget.cancelled"
 	EvReinstated = "budget.reinstated"
+	// EvMovedToFree: a halted subscription went on a free band instead of being deleted
+	// (Engine.MoveToFree); Data "from" (the band it had), "band" and "cause".
+	EvMovedToFree = "budget.moved_to_free"
 )
 
 // Charge reasons on EvChargeDue.

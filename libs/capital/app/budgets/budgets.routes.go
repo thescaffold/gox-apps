@@ -14,6 +14,9 @@ import (
 //	GET    /budget/card                         CardShow       caller
 //	POST   /budget/card/start                   CardStart      caller (Manage; needs SetCardProviders; X-Step-Up when SetStepUp)
 //	POST   /budget/card/confirm                 CardConfirm    caller (Manage)
+//	GET    /budget/wallet                       WalletShow     caller (needs SetWallet)
+//	POST   /budget/wallet/fund                  WalletFund     caller (Manage): opens a payment
+//	POST   /budget/wallet/confirm               WalletConfirm  caller (Manage): credits what was paid
 //	POST   /budget/check                        Check          caller
 //	POST   /budget/subscribe                    Subscribe      caller (Manage)
 //	POST   /budget/upgrade                      Upgrade        caller (Manage)
@@ -36,6 +39,9 @@ var ROUTES = router.ForRoutes(
 	router.Get("/budget/card", []any{BudgetController{}, "CardShow"}, coreauth.Caller()...),
 	router.Post("/budget/card/start", []any{BudgetController{}, "CardStart"}, coreauth.Caller()...),
 	router.Post("/budget/card/confirm", []any{BudgetController{}, "CardConfirm"}, coreauth.Caller()...),
+	router.Get("/budget/wallet", []any{BudgetController{}, "WalletShow"}, coreauth.Caller()...),
+	router.Post("/budget/wallet/fund", []any{BudgetController{}, "WalletFund"}, coreauth.Caller()...),
+	router.Post("/budget/wallet/confirm", []any{BudgetController{}, "WalletConfirm"}, coreauth.Caller()...),
 	router.Get("/budget/admin/catalog", []any{BudgetController{}, "StaffCatalog"}, coreauth.Admin()...),
 	router.Get("/budget/admin/workspaces/:workspace", []any{BudgetController{}, "Workspace"}, coreauth.Admin()...),
 	router.Get("/budget", []any{BudgetController{}, "Summary"}, coreauth.Caller()...),

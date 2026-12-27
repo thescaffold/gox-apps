@@ -173,6 +173,39 @@ func (p *Paystack) Verify(userID, clientID, workspaceID, reference string, amoun
 	}, nil
 }
 
+// Paid reads the transaction of reference, paid by any channel. A reference Paystack doesn't know
+// (the popup was never paid in) is nothing taken.
+func (p *Paystack) Paid(reference string) (*capitalpayment.Taken, error) {
+	resp, refused, err := p.do("verify", "GET", "/transaction/verify/"+url.PathEscape(reference), nil)
+	if err != nil {
+		return nil, err
+	}
+	if refused != nil {
+		return &capitalpayment.Taken{Message: refused.Message}, nil
+	}
+	data, _ := resp["data"].(map[string]any)
+	got, _ := data["reference"].(string)
+	if data == nil || got != reference {
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "verify", StatusCode: http.StatusOK, Message: "the answer is not for this reference"}
+	}
+	status, _ := data["status"].(string)
+	amount, _ := data["amount"].(float64)
+	out := &capitalpayment.Taken{Amount: int64(math.Round(amount))}
+	out.Currency, _ = data["currency"].(string)
+	out.Channel, _ = data["channel"].(string)
+	out.Message, _ = data["gateway_response"].(string)
+	switch status {
+	case "success":
+		if out.Amount <= 0 || out.Currency == "" {
+			return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "verify", StatusCode: http.StatusOK, Message: "a paid transaction without an amount"}
+		}
+		out.Paid = true
+	case "pending", "processing", "ongoing", "queued":
+		out.Pending = true
+	}
+	return out, nil
+}
+
 // Charge mirrors TS — POST /transaction/charge_authorization with the saved
 // authorization_code, returns paid status. Paystack refuses a reference it has
 // seen, so a retry after a lost answer charges once; Charge then reads what

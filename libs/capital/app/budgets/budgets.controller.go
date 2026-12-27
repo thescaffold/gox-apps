@@ -9,6 +9,7 @@ import (
 	"github.com/awesome-goose/goose/types"
 	"github.com/thescaffold/gox-apps/libs/capital/budget"
 	"github.com/thescaffold/gox-apps/libs/capital/budget/engine"
+	"github.com/thescaffold/gox-apps/libs/capital/budget/wallet"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -42,6 +43,16 @@ func fail(err error) types.Output {
 	case errors.Is(err, ErrCardDeclined):
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_declined")
 	case errors.Is(err, ErrProviderUnavailable):
+		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "provider_unavailable")
+	case errors.Is(err, engine.ErrFundsShort):
+		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "wallet_short")
+	case errors.Is(err, wallet.ErrNoRail):
+		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "not_configured")
+	case errors.Is(err, wallet.ErrNoFunding):
+		return response.ErrorCode(title, msg, http.StatusNotFound, "no_payment")
+	case errors.Is(err, wallet.ErrAmount):
+		return response.ErrorCode(title, msg, http.StatusBadRequest, "amount")
+	case errors.Is(err, wallet.ErrUnavailable):
 		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "provider_unavailable")
 	case errors.Is(err, engine.ErrCardRequired):
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_required")

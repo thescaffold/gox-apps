@@ -86,6 +86,7 @@ type Collector struct {
 	providers map[string]payment.Provider
 	client    string
 	now       func() time.Time
+	wallet    Wallet
 
 	// Retries are the gaps between tries after each decline: 1, 2, 2, 2 days (so 1, 3, 5 and 7
 	// days after the first), then the last gap again until the workspace is deleted.
@@ -109,6 +110,17 @@ func New(db *gorm.DB, eng *engine.Engine, cards Cards, client string, providers 
 	}
 	return c
 }
+
+// Wallet takes a charge from the workspace's wallet when it covers all of it (wallet.Pay): false
+// with nothing taken when it doesn't. It runs in tx, which marks the charge paid.
+type Wallet func(tx *gorm.DB, ws, product, currency string, amount int64, reference, reason string, at time.Time) (bool, error)
+
+// WithWallet makes charges come out of the workspace's wallet first; the card is charged when the
+// wallet doesn't cover the whole charge. A charge is never split between them.
+func (c *Collector) WithWallet(w Wallet) *Collector { c.wallet = w; return c }
+
+// ProviderWallet is a charge's Provider when the wallet paid it.
+const ProviderWallet = "wallet"
 
 // WithClock sets the collector's clock (tests).
 func (c *Collector) WithClock(now func() time.Time) *Collector { c.now = now; return c }
@@ -222,8 +234,16 @@ func (c *Collector) attempt(ctx context.Context, ch *Charge, now time.Time) (str
 	} else if err != nil {
 		return c.unknown(ctx, ch, now, "", err)
 	}
+	if paid, err := c.fromWallet(ctx, ch, now); err != nil {
+		return c.unknown(ctx, ch, now, "", err)
+	} else if paid {
+		return StatePaid, c.resume(ctx, ch)
+	}
 	card, err := c.cards.Card(ctx, ch.WorkspaceID)
 	if errors.Is(err, ErrNoCard) || (err == nil && card == nil) {
+		if c.wallet != nil {
+			return c.decline(ctx, ch, now, "", "wallet_short", "there is no card, and the wallet does not cover this charge")
+		}
 		return c.decline(ctx, ch, now, "", "no_card", "there is no card to charge")
 	}
 	if err != nil {
@@ -241,6 +261,13 @@ func (c *Collector) attempt(ctx context.Context, ch *Charge, now time.Time) (str
 		cur = strings.ToLower(cur)
 	}
 	ch.Attempts++
+	if c.wallet != nil {
+		// said before asking: a server that stops before the answer is saved must not have the
+		// wallet pay what the card may have paid
+		if err := c.save(ctx, ch, map[string]any{"attempts": ch.Attempts, "code": codeUnavailable, "provider": card.Name, "updated_at": now}, nil); err != nil {
+			return StateDue, err
+		}
+	}
 	resp, err := pr.Charge(card, "", c.client, ch.WorkspaceID, ch.Reference, float64(Minor(ch.Amount)), cur)
 	switch {
 	case err != nil:
@@ -260,6 +287,45 @@ func (c *Collector) attempt(ctx context.Context, ch *Charge, now time.Time) (str
 	}
 	return c.decline(ctx, ch, now, card.Name, code, resp.Message)
 }
+
+// fromWallet takes ch from the wallet and marks it paid, in one transaction. A charge a provider
+// may still have taken (pending, or tried without an answer, codeUnavailable) is left to that
+// provider: paying it here too would take it twice.
+func (c *Collector) fromWallet(ctx context.Context, ch *Charge, now time.Time) (bool, error) {
+	if c.wallet == nil || ch.State == StatePending || (ch.Attempts > 0 && ch.Code == codeUnavailable) {
+		return false, nil
+	}
+	paid := false
+	err := c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// the charge first: its row says it is still unpaid, whoever else holds it
+		res := tx.Model(&Charge{}).Where(`"id" = ? AND "state" IN ('due', 'declined')`, ch.ID).
+			Updates(map[string]any{"state": StatePaid, "paid_at": now, "next_at": nil, "provider": ProviderWallet, "code": "",
+				"message": "paid from the wallet", "updated_at": now})
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		ok, err := c.wallet(tx, ch.WorkspaceID, ch.Product, ch.Currency, ch.Amount, ch.Reference, ch.Reason, now)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errShort
+		}
+		payload, _ := json.Marshal(c.data(ch))
+		paid = true
+		return tx.Create(&engine.EventRow{Type: budget.EvChargePaid, WorkspaceID: ch.WorkspaceID, Product: ch.Product, Budget: ch.Budget, Payload: payload, At: now}).Error
+	})
+	if errors.Is(err, errShort) {
+		return false, nil
+	}
+	return paid && err == nil, err
+}
+
+// codeUnavailable is the Code of a charge whose last try got no answer that settles it.
+const codeUnavailable = "unavailable"
+
+// errShort rolls fromWallet back: the wallet doesn't cover the charge.
+var errShort = errors.New("collect: the wallet is short")
 
 // Minor is micro-units in the currency's minor unit (cents, kobo), to the nearest.
 func Minor(micro int64) int64 {
@@ -292,19 +358,23 @@ func (c *Collector) settle(ctx context.Context, ch *Charge, now time.Time, state
 	if state != StatePaid {
 		return state, nil
 	}
-	// the workspace resumes once nothing it owes is still declined
+	return state, c.resume(ctx, ch)
+}
+
+// resume tells the engine ch's workspace paid, once nothing it owes is still declined.
+func (c *Collector) resume(ctx context.Context, ch *Charge) error {
 	var owed int64
 	if err := c.db.WithContext(ctx).Model(&Charge{}).Where(`"workspace_id" = ? AND "product" = ? AND "state" = ?`,
 		ch.WorkspaceID, ch.Product, StateDeclined).Count(&owed).Error; err != nil {
-		return state, err
+		return err
 	}
 	if owed > 0 {
-		return state, nil
+		return nil
 	}
 	if err := c.eng.Paid(ctx, ch.WorkspaceID, ch.Product); err != nil && !errors.Is(err, engine.ErrDeleted) {
-		return state, err
+		return err
 	}
-	return state, nil
+	return nil
 }
 
 // decline records a refused charge, schedules the next try, and starts the grace.
@@ -335,7 +405,7 @@ func (c *Collector) decline(ctx context.Context, ch *Charge, now time.Time, prov
 
 // unknown records a try with no answer that settles it: the same reference is tried again soon.
 func (c *Collector) unknown(ctx context.Context, ch *Charge, now time.Time, provider string, cause error) (string, error) {
-	set := map[string]any{"attempts": ch.Attempts, "next_at": now.Add(c.Unknown), "code": "unavailable", "message": cause.Error(), "updated_at": now}
+	set := map[string]any{"attempts": ch.Attempts, "next_at": now.Add(c.Unknown), "code": codeUnavailable, "message": cause.Error(), "updated_at": now}
 	if provider != "" {
 		set["provider"] = provider
 	}

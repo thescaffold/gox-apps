@@ -86,6 +86,20 @@ var Migrations = []sql.Migration{
 	&migrations.DeviceSessionAuthMethod{},
 	// V4-03: the SAML service provider's signing key, and signed AuthnRequests per connection.
 	&migrations.SsoSamlSigning{},
+	// Rate limits and lockouts (pkg/abuse, IDENTITY_ABUSE_CONTROL).
+	&migrations.CreateIdentityAbuseControl{},
+	// Proof-of-work challenges already used (pkg/pow, IDENTITY_POW_REQUIRED).
+	&migrations.CreateIdentityPowSpent{},
+	// Who accepted which legal document and version (pkg/legal).
+	&migrations.CreateIdentityLegalAcceptances{},
+	// When a closed account may be erased (pkg/deletion).
+	&migrations.UserPurgeAt{},
+	// The record of data exports (pkg/export).
+	&migrations.CreateIdentityExports{},
+	// Refresh-token families, spend and idle (IDENTITY_REFRESH_ROTATION).
+	&migrations.RefreshTokenRotation{},
+	// The devices each person signed in from (IDENTITY_NEW_DEVICE_NOTICE).
+	&migrations.CreateIdentityKnownDevices{},
 }
 
 type AppModule struct{}

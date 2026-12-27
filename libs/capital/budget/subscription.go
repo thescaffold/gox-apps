@@ -108,19 +108,77 @@ func (s *Subscription) once(key string) bool {
 // opens the month's budget without the trial cap.
 func (s *Subscription) AddCard(now time.Time) ([]Event, error) {
 	s.Card = true
-	switch {
-	case s.State == StateTrial:
-	case s.State == StateHalted && s.Cause == CauseTrialEnded:
-	default:
-		return nil, nil
+	return s.convert(now, "card"), nil
+}
+
+// AddFunds is AddCard for a wallet that holds the budget (Origine D-431): the trial converts, and
+// Card stays false, so the workspace pays from its wallet.
+func (s *Subscription) AddFunds(now time.Time) []Event { return s.convert(now, "wallet") }
+
+// Convertible says whether a card or a funded wallet makes the subscription active: a trial, or
+// one halted at its trial's end.
+func (s *Subscription) Convertible() bool {
+	return s.State == StateTrial || (s.State == StateHalted && s.Cause == CauseTrialEnded)
+}
+
+func (s *Subscription) convert(now time.Time, with string) []Event {
+	if !s.Convertible() {
+		return nil
 	}
 	wasHalted := s.State == StateHalted
 	s.State, s.TrialEnds, s.HaltedAt, s.DeleteAt, s.Cause, s.Sent = StateActive, time.Time{}, time.Time{}, time.Time{}, "", nil
 	out := []Event{s.event(EvTrialConverted, now, map[string]any{"band": s.BandKey})}
 	if wasHalted {
-		out = append(out, s.event(EvSubscriptionResumed, now, map[string]any{"reason": "card"}))
+		out = append(out, s.event(EvSubscriptionResumed, now, map[string]any{"reason": with}))
+	}
+	return out
+}
+
+// ExtendTrial moves a trial's end to until (staff): a trial goes on, and one that halted at its
+// end, not yet deleted, runs again. The reminders before the new end are sent anew.
+func (s *Subscription) ExtendTrial(until, now time.Time, by, reason string) ([]Event, error) {
+	if !s.Convertible() {
+		return nil, fmt.Errorf("%w: extending a trial in %s", ErrState, s.State)
+	}
+	if !until.After(now) || (s.State == StateTrial && !until.After(s.TrialEnds)) {
+		return nil, fmt.Errorf("%w: the new end must be later than the trial's end and than now", ErrInvalid)
+	}
+	wasHalted := s.State == StateHalted
+	s.State, s.TrialEnds, s.HaltedAt, s.DeleteAt, s.Cause, s.Sent = StateTrial, until.UTC(), time.Time{}, time.Time{}, "", nil
+	out := []Event{s.event(EvTrialExtended, now, map[string]any{"trialEnds": s.TrialEnds, "by": by, "reason": reason})}
+	if wasHalted {
+		out = append(out, s.event(EvSubscriptionResumed, now, map[string]any{"reason": "trial_extended"}))
 	}
 	return out, nil
+}
+
+// WalletRemindersAt are when a workspace paying from its wallet is reminded to fund it in now's
+// month, at 08:00 UTC: the 15th, the 22nd, three days before the month ends and its last day.
+func WalletRemindersAt(now time.Time) []time.Time {
+	start, end := PeriodStart(now), PeriodEnd(now)
+	at := 8 * time.Hour
+	return []time.Time{start.Add(14*day + at), start.Add(21*day + at), end.Add(-3*day + at), end.Add(-day + at)}
+}
+
+// walletReminderLate is how late a reminder may still go (a server that was down).
+const walletReminderLate = 24 * time.Hour
+
+// RemindWallet is the reminder due at now for a wallet holding have of the need the next month
+// costs, or nil. Each goes once; one whose time passed while the wallet was full is not sent late.
+func (s *Subscription) RemindWallet(now time.Time, need, have int64, currency string) []Event {
+	if s.State != StateActive || s.Card || need <= 0 || have >= need {
+		return nil
+	}
+	now = now.UTC()
+	for _, at := range WalletRemindersAt(now) {
+		if now.Before(at) || !now.Before(at.Add(walletReminderLate)) || !s.once("wallet-"+at.Format("2006-01-02")) {
+			continue
+		}
+		end := PeriodEnd(now)
+		return []Event{s.event(EvWalletReminder, now, map[string]any{"need": need, "have": max(have, 0), "short": need - have,
+			"currency": currency, "renews": end, "daysLeft": int((end.Sub(now) + day - 1) / day)})}
+	}
+	return nil
 }
 
 // RenewalFailed records a renewal charge that failed: an active subscription enters the

@@ -111,6 +111,8 @@ A person lists their own device sessions on every device with `GET /account/sess
 
 A session records how and when it last passed its second sign-in step, and every token minted for it (sign-in, refresh, switch, device re-mint) carries them: `amr` (`["otp"]` for an authenticator app, `["webauthn"]` for a security key, `["recovery"]` for a recovery code) and `auth_time` (Unix seconds). A sign-in without a second step clears them. A host that wants a recent factor of a kind (Octopus's back office wants a security key every 8 hours, and within 5 minutes before a destructive action) reads the claims and, when they fall short, sends the person through `POST /mfa/challenge` (and `POST /mfa/verify/key` for a key's options), then `POST /mfa/reauth` with the proof (`code`, `recoveryCode` or `assertion`): the session's method and time are renewed and the reply carries a fresh `accessToken` (same `sid`). Reauth needs a token with a session (400 otherwise); a challenge works once.
 
+A host checks a token's claims with `mfa.Recent(claims, within, now, amr...)`: true when the session passed its second step (or a reauth) within `within`, with one of the `amr` values given (any when none).
+
 ## SAML: signed requests and single logout (`pkg/sso`)
 
 Each workspace's SAML service provider has its own signing key (RSA-2048, a self-signed certificate, sealed with `IDENTITY_TOKEN_KEY`), made the first time an admin opens the connection. `GET /sso/connection` shows its certificate and fingerprint (`spCert`, `spFingerprint`) and the SLO URL (`spSloUrl`); the SP metadata publishes it (signing only: no encryption key, so encrypted assertions stay refused, D-15). `PUT /sso/connection {signRequests}` signs the AuthnRequests (a new connection follows the IdP's `WantAuthnRequestsSigned`). `POST /sso/connection/sp-key {action}` rotates it in two steps: `rotate` stages a next key, published beside the current one; `activate` makes it sign; `cancel` drops it.
@@ -122,3 +124,59 @@ Single logout uses the HTTP-Redirect binding, signed both ways, at `GET /sso/sam
 - `SetAuthorizer(func(ctx, ws, userID, action) (bool, error))` answers identity's org-level checks: `org.members.manage` (seats, invitations, teams), `org.security.manage` (SSO connection, 2FA policy), `org.settings.manage` (workspace name and handle), `org.tokens.manage` (other people's keys), `org.roles.manage` (custom roles) and `org.audit.read` (activity). Without one, each is "an owner or admin", as before. The seat rules (nobody above their own seat, only an owner grants owner, one owner stays) apply whatever it answers.
 - `OnSeatRemoved(func(ctx, tx, ws, userID, actorID) error)` runs inside the transaction that removes a seat, so a host can end what the seat gave (project memberships); an error keeps the seat.
 - `SetSeatObserver(func(ctx, tx, SeatChange) error)` sees every seat change identity makes: `SetSeat` and `RemoveSeat` (`Via: "members"`, the owner or admin as actor) and a join through an accepted invitation (`Via: "invitation"`, whoever sent it as actor). `SeatChange` carries the workspace, actor, person, the seats `From` and `To` ("" for none) and, on a removal, the teams left. It runs inside the change's transaction, after `OnSeatRemoved`, so a host's audit row exists if and only if the change does; an error undoes the change. `SeatObserverHook()` (or `ObserveSeat`) lets a host record seat changes it makes itself (SCIM) the same way.
+
+## Password rule (`pkg/secret`, `IDENTITY_PASSWORD_STRICT`)
+
+A password is 7 to 128 characters wherever one is set: sign-up (`POST /secret`), the reset flow (`POST /reset-secret/update`), the signed-in change (`POST /secret/change`) and an initial password's change (`POST /secret/initial`). Outside it they answer **400** `secret_length`.
+
+With `IDENTITY_PASSWORD_STRICT=true` the rule is 10 to 72 characters, and a password on the offline list of breached passwords (`pkg/secret/breached`, about 151,000 entries of 10 to 72 characters from SecLists' `Pwdb_top-1000000`, MIT; matched as typed and in lower case) is refused with **400** `secret_breached`. The list is embedded and read on the first check; `pkg/secret/breached/SOURCE.md` says how to refresh it. Passwords already set keep signing in; the rule applies the next time one is set. `secret.Lengths()` is the range in force, for a host's sign-up screens.
+
+## Rate limits and lockouts (`IDENTITY_ABUSE_CONTROL`, `pkg/abuse`)
+
+With `IDENTITY_ABUSE_CONTROL=true`, identity keeps counters and lockouts in Postgres (`IdentityRateCounters`, `IdentityLockouts`), so every instance sees the same counts:
+
+- **Per address** (the client's, `ntxctx.RequestInfo`; set `TRUSTED_PROXIES` behind a proxy): `POST /login` 30 per 10 minutes, `POST /initiate` (sign-up) 10 an hour, `POST /otp` 20 an hour, `POST /otp/verify` 60 per 10 minutes, `POST /reset-secret/initiate` 20 an hour. `IDENTITY_IP_LIMIT_FACTOR` multiplies them (tests, or a host whose callers share an address).
+- **Per sign-in name** (as typed, so an unknown name locks like a real one): from the fifth wrong password, `POST /login` locks the name for a minute, then twice as long after each further failure, up to an hour. A right password clears the count, a quiet day forgives it, and a password reset lifts the lock.
+
+A refusal is **429** with `Retry-After` and the wait in words; the code is `rate_limited` or `locked`. Without the setting nothing is counted and nothing changes.
+
+## Proof of work at sign-up (`IDENTITY_POW_REQUIRED`, `pkg/pow`)
+
+A self-hosted stand-in for a captcha. `POST /pow/challenge` (open) answers `{challenge, bits, expiresAt, required, algorithm, rule}`: find any string `s` for which SHA-256(`challenge + ":" + s`) starts with `bits` zero bits (`IDENTITY_POW_BITS`, default 16, about 65,000 hashes, well under a second in a browser; at most 28). Challenges are signed with a key derived from `JWT_SECRET` and live 10 minutes.
+
+With `IDENTITY_POW_REQUIRED=true`, `POST /initiate` (sign-up) and `POST /otp` (a passwordless code) need `powChallenge` and `powSolution` in the body: **400** `proof_of_work_required` without them, `proof_of_work` when they don't hold or were used already (`IdentityPowSpent` remembers each one until it expires). `pow.Solve` finds a solution in Go (tests, native clients). Without the setting nothing is asked.
+
+## Legal acceptances (`pkg/legal`, `IDENTITY_LEGAL_REQUIRED`)
+
+`IdentityLegalAcceptances` records who accepted which document and version, when, by whom and where (`sign_up`, `sign_in`, or a host's own context). The catalog is the Terms of Service and Privacy Policy (accepted by a person) and the Acceptable Use Policy and Data Processing Addendum (accepted for a workspace); `legal.SetCatalog` replaces it with a host's own. A document's version is `IDENTITY_LEGAL_<ID>_VERSION` (use dates, which order as strings); `IDENTITY_LEGAL_<ID>_MATERIAL` names the oldest version an acceptance may be of and still count.
+
+- `GET /legal` (open) lists the documents in force.
+- `POST /secret` and a first `POST /otp/verify` take `legal: {terms: "<version>", privacy: "<version>"}` and record it. With `IDENTITY_LEGAL_REQUIRED=true` a sign-up without the current versions is **400** `terms_required` (checked before the code is spent).
+- `GET /legal/status` is `{due: [...]}`: the person's documents they have no acceptance of that still counts (a material new version; an account made through a provider or SSO). `POST /legal/accept {documents: {id: version}}` records them (**409** `terms_changed` for a stale version; a workspace's documents are refused there).
+- A host records a workspace's acceptance with `legal.Record(ctx, db, legal.SubjectWorkspace, workspaceID, doc, version, userID, where, now)` and reads it with `legal.AcceptedAt` or `legal.Due`.
+
+## Closing and erasing an account (`pkg/deletion`, `IDENTITY_DELETION_GRACE_DAYS`)
+
+`POST /account/close` (and `DELETE /account`) with `{confirm: "<email>"}` closes the caller's account as before: sign-in refused, devices and refresh tokens dropped, every issued token revoked. It also sets `IdentityUsers.purge_at` and answers it as `purgeAt`:
+
+- **Grace:** with `IDENTITY_DELETION_GRACE_DAYS=N`, `purgeAt` is N days on and a notice goes out (template `account-deletion`, data `date`, `link`). Signing in before then (password, passwordless, SSO, or the second step of any of them) reopens the account. Without it, the account is closed for good at once, as before.
+- **Erasure:** nothing is erased until the host runs `deletion.Purge(ctx, db, now, limit)` on a timer. For each closed account whose `purge_at` has come it calls the host's `SetPurgeElsewhere` hook (an error leaves the account for the next run), then `deletion.Erase`: identity's rows for the person are deleted, workspaces no one else is in are deleted, and the account row stays as an empty id (`email` becomes `deleted:<id>`, so the address can sign up again). Legal acceptances, revocations, the org audit trail and invitations sent are kept. `deletion.PersonTables()` lists both, and a test holds every `user_id` table to it.
+- **Host hooks:** `SetSoleOwner(func(ctx, userID) ([]string, error))` names the workspaces only this person owns: closing answers **409** `sole_owner` until they hand them over. `SetOnRequested` runs at once on closing (stop what the person's apps are doing).
+
+## Data export (`pkg/export`)
+
+`POST /account/export` answers `{url, token, expiresAt}`: a download link that works once, for 24 hours. A person with a second factor proves it first, as for changing their factors (`challenge` from `POST /mfa/challenge`, and `code`, `recoveryCode` or `assertion`). The person is told by email (template `data-export`, data `until`, `link`; the download link itself is never sent), and `IdentityExports` records who asked and downloaded, when and from where (`GET /account/exports` is the history).
+
+`GET /account/export/download?token=…` needs no session (the link is the credential): the host's builder (`export.SetBuilder(func(ctx, userID, w io.Writer) error)`) writes the archive, a zip of every part's data, straight into the response; nothing is stored. A used, expired or unknown link, or one of a closed account, is **410** `export_gone`. Without a builder both routes answer 503. The link is `PUBLIC_BASE_URL` + `IDENTITY_PUBLIC_PATH` (default `/api/apps/identity`) + `/account/export/download`; the file is `IDENTITY_EXPORT_NAME` (default `export`) and the date.
+
+## Open routes (`app.OpenRoutes`)
+
+A host whose gateway refuses unauthenticated requests by default lets through the routes in `app.OpenRoutes` (prefix, methods, and the reason each must be open), as mounted under `/apps/identity`: sign-in, sign-up, passwordless and reset codes, the second sign-in step, refresh and sign-out, the device-cookie session, the apps' OAuth handshake, provider sign-in, SSO (OIDC callback, SAML metadata, ACS and SLO, DNS recovery), an invitation's details, `GET /legal` and the data export link. Every route that needs a session still checks it itself. notification has its own (`/apps/notification/capture`).
+
+## Refresh-token rotation (`IDENTITY_REFRESH_ROTATION`)
+
+By default `POST /refresh` issues an access token and the refresh token stays the credential for its 30 days. With `IDENTITY_REFRESH_ROTATION=true` each refresh token works once: the answer carries a new `refreshToken` of the same sign-in (same absolute end), and a spent token presented again revokes every token of that sign-in, the newest included (someone else may hold a copy). A refresh token unused for `IDENTITY_REFRESH_IDLE_DAYS` (default 14) is refused. Every refusal is the same 401. A native client that turns this on must store the new token each time.
+
+## New-sign-in notice (`IDENTITY_NEW_DEVICE_NOTICE`)
+
+With `IDENTITY_NEW_DEVICE_NOTICE=true`, identity remembers the devices each person signs in from (`IdentityKnownDevices`), and the first sign-in from one they never used, when they have used another, sends a notice (template `new-sign-in`, data `device` such as "Chrome on macOS", `when`, `ip`, `link`) by email, or by SMS for an account with only a phone.

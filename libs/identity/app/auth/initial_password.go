@@ -56,8 +56,8 @@ func (c *AuthController) InitialSecret(dto *InitialSecretDto) types.Output {
 	if u == nil || u.Secret == nil || account.Fingerprint(*u.Secret) != fp {
 		return response.ErrorCode(title, "this sign-in has expired; sign in again with the initial password", 400, "ticket_invalid")
 	}
-	if p := secret.Problem(dto.Secret); p != "" {
-		return response.ErrorCode(title, p, 400, "secret_length")
+	if code, p := secret.Refusal(dto.Secret); p != "" {
+		return response.ErrorCode(title, p, 400, code)
 	}
 	if secret.Compare(dto.Secret, *u.Secret) {
 		return response.ErrorCode(title, "choose a password other than the initial one", 400, "secret_same")

@@ -110,6 +110,26 @@ type CustomerCardChecker interface {
 	InitCheckFor(customer, firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error)
 }
 
+// Taken is what became of a payment the browser made with the provider under a reference.
+type Taken struct {
+	// Paid: the provider has the money. Pending: it may still come (a transfer on its way).
+	// Neither: nothing was taken so far.
+	Paid, Pending bool
+	// Amount is what was paid, in the provider's smallest unit of Currency.
+	Amount   int64
+	Currency string
+	Channel  string // card, bank_transfer, ussd, …
+	Message  string
+}
+
+// PaymentReader is a Provider that says what was paid under a reference, whatever it was paid
+// with. Verify is for saving a card: it refuses a payment that can't be charged again.
+type PaymentReader interface {
+	Provider
+	// Paid reads the payment of reference. An error is no answer (a *ProviderError): ask again.
+	Paid(reference string) (*Taken, error)
+}
+
 // Refunder is a Provider that gives back a payment.
 type Refunder interface {
 	// Refund refunds the transaction of reference: amount of it (the provider's smallest unit),

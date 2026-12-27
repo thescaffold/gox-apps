@@ -11,6 +11,9 @@ type InitiateDto struct {
 	Ref      string            `json:"ref"      binding:"required"`
 	Type     string            `json:"type"     binding:"required"`
 	ClientId string            `json:"clientId" binding:"required"`
+	// A solved POST /pow/challenge, asked for at sign-up when IDENTITY_POW_REQUIRED is on.
+	PowChallenge string `json:"powChallenge"`
+	PowSolution  string `json:"powSolution"`
 }
 
 // VerifyDto carries POST /verify and POST /reset-secret/verify — both just
@@ -37,6 +40,9 @@ type SecretDto struct {
 	Country       string            `json:"country"`
 	Currency      string            `json:"currency"`
 	Cookie        string            `header:"Cookie"`
+	// Legal maps each of the person's legal documents to the version the form
+	// showed (GET /legal); recorded, and required with IDENTITY_LEGAL_REQUIRED.
+	Legal map[string]string `json:"legal"`
 }
 
 // LoginDto carries POST /login. Mirrors TS LoginUserDto (app.dto.ts:344-361)

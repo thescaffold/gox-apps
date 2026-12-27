@@ -46,7 +46,25 @@ func (s *Service) CreateWorkspace(ctx context.Context, ownerID, clientID, name, 
 		return Workspace{}, err
 	}
 	var out Workspace
-	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	for attempt := 1; ; attempt++ {
+		out, err = s.createWorkspace(ctx, ownerID, clientID, name, handle, r, attempt > 1)
+		// a handle made from the name can be taken by another workspace between the lookup and
+		// the insert: pick again (a wanted handle is reported taken)
+		if !org.IsHandleConflict(err) {
+			return out, err
+		}
+		if strings.TrimSpace(handle) != "" {
+			return Workspace{}, org.ErrHandleTaken
+		}
+		if attempt == org.HandleAttempts {
+			return Workspace{}, err
+		}
+	}
+}
+
+func (s *Service) createWorkspace(ctx context.Context, ownerID, clientID, name, handle, r string, lostRace bool) (Workspace, error) {
+	var out Workspace
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		h := strings.ToLower(strings.TrimSpace(handle))
 		if h != "" {
 			if err := org.ValidHandle(h); err != nil {
@@ -61,7 +79,11 @@ func (s *Service) CreateWorkspace(ctx context.Context, ownerID, clientID, name, 
 			}
 		} else {
 			var err error
-			if h, err = org.FreeHandle(ctx, tx, org.HandleFor(name)); err != nil {
+			pick := org.FreeHandle
+			if lostRace {
+				pick = org.FreeHandleRandom
+			}
+			if h, err = pick(ctx, tx, org.HandleFor(name)); err != nil {
 				return err
 			}
 		}

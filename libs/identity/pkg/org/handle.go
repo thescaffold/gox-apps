@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"regexp"
@@ -122,8 +123,8 @@ func HandleFor(name string) string {
 	return h
 }
 
-// FreeHandle returns base, or base-2, base-3… — the first that is valid and
-// not used by another workspace.
+// FreeHandle returns base, or base-2 … base-9, or base with a random ending:
+// the first that is valid and not used by another workspace.
 func FreeHandle(ctx context.Context, db *gorm.DB, base string) (string, error) {
 	return FreeHandleWith(base, func(h string) (bool, error) {
 		var n int64
@@ -133,28 +134,87 @@ func FreeHandle(ctx context.Context, db *gorm.DB, base string) (string, error) {
 }
 
 // FreeHandleWith is FreeHandle over the caller's own lookup (taken reports
-// whether a workspace already has the handle).
+// whether a workspace already has the handle). The numbered handles keep the
+// first few readable; after them a random ending (base-k3x9qa) finds a free one
+// in a lookup or two however many workspaces share the name, where counting up
+// took one lookup per workspace and gave up at a thousand.
 func FreeHandleWith(base string, taken func(h string) (bool, error)) (string, error) {
+	return freeHandle(base, taken, false)
+}
+
+// FreeHandleRandom is FreeHandle for a caller that just lost a race for a
+// handle: it goes straight to a random ending, so racers do not meet again on
+// the next number.
+func FreeHandleRandom(ctx context.Context, db *gorm.DB, base string) (string, error) {
+	return freeHandle(base, func(h string) (bool, error) {
+		var n int64
+		err := db.WithContext(ctx).Table(`"IdentityWorkspaces"`).Where(`lower("handle") = ?`, h).Count(&n).Error
+		return n > 0, err
+	}, true)
+}
+
+func freeHandle(base string, taken func(h string) (bool, error), skipNumbered bool) (string, error) {
 	if ValidHandle(base) != nil {
 		base = HandleFor(base)
 	}
-	for i := 1; i < 1000; i++ {
+	free := func(h string) (bool, error) {
+		if ValidHandle(h) != nil {
+			return false, nil
+		}
+		used, err := taken(h)
+		return err == nil && !used, err
+	}
+	for i := 1; i < 10 && !skipNumbered; i++ {
 		h := base
 		if i > 1 {
 			h = fmt.Sprintf("%s-%d", base, i)
 		}
-		if ValidHandle(h) != nil {
-			continue
+		if ok, err := free(h); err != nil || ok {
+			return h, err
 		}
-		used, err := taken(h)
-		if err != nil {
-			return "", err
-		}
-		if !used {
-			return h, nil
+	}
+	short := base
+	if len(short) > 40-1-randomEnding {
+		short = strings.Trim(short[:40-1-randomEnding], "-")
+	}
+	for i := 0; i < 8; i++ {
+		h := short + "-" + randomHandleEnding()
+		if ok, err := free(h); err != nil || ok {
+			return h, err
 		}
 	}
 	return "", ErrHandleTaken
+}
+
+const randomEnding = 6
+
+// randomHandleEnding is six lowercase letters and digits from crypto/rand.
+func randomHandleEnding() string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, randomEnding)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand does not fail on the platforms Go supports
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
+}
+
+// HandleAttempts is how many times a caller picks a handle and inserts the
+// workspace before giving up, when the insert keeps losing a race for it.
+const HandleAttempts = 5
+
+// IsHandleConflict reports whether err is the database refusing a handle that
+// another workspace took between FreeHandle's lookup and the insert (two
+// people naming a workspace alike at the same moment). The caller picks again.
+func IsHandleConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := err.Error()
+	return strings.Contains(m, "uq_identity_workspaces_handle") ||
+		(strings.Contains(m, "UNIQUE") && strings.Contains(m, "IdentityWorkspaces.handle"))
 }
 
 // SetHandle changes a workspace's handle; only its owners and admins may.

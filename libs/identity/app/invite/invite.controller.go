@@ -4,7 +4,6 @@ import (
 	"errors"
 
 	flagsapp "github.com/thescaffold/gox-apps/libs/flags/app/flag"
-	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/crud"
 	"github.com/thescaffold/gox-packages/libs/core/i18n"
@@ -17,21 +16,26 @@ import (
 //   - hooks.beforeCreate: enforce per-workspace invite count limit (TS uses
 //     FlagService.status; gox uses a static cap from defaultInviteLimit until
 //     HTTP-wired).
-//   - hooks.afterDelete: cascade soft-delete on the user-client-workspace row
-//     bound to the invite's owner triple.
+//   - no afterDelete: revoking an invite never touches a membership.
 type InviteController struct {
 	crud.CrudResource[Invite, CreateInviteDto, UpdateInviteDto]
 
-	entity    *InviteEntity                          `inject:""`
-	ucwEntity *identityucw.UserClientWorkspaceEntity `inject:""`
-	flags     *flagsapp.FlagService                  `inject:""`
-	lang      *i18n.Service                          `inject:""`
+	entity *InviteEntity         `inject:""`
+	flags  *flagsapp.FlagService `inject:""`
+	lang   *i18n.Service         `inject:""`
 }
 
 const defaultInviteLimit = 50
 
 func (c *InviteController) OnRegister() {
-	c.Hydrate(c.entity, crud.Config[Invite, CreateInviteDto, UpdateInviteDto]{
+	c.Hydrate(c.entity, c.crudConfig())
+	c.SetLang(c.lang)
+}
+
+// crudConfig is the invite resource's CRUD config: uniqueness, the create
+// morph that stamps the inviter and workspace, and the invite-limit hook.
+func (c *InviteController) crudConfig() crud.Config[Invite, CreateInviteDto, UpdateInviteDto] {
+	return crud.Config[Invite, CreateInviteDto, UpdateInviteDto]{
 		Name:       "invite",
 		Searchable: []string{"ref"},
 		Unique: func(d *CreateInviteDto) []utils.KeyValue {
@@ -82,22 +86,10 @@ func (c *InviteController) OnRegister() {
 				}
 				return nil
 			},
-			crud.AfterDelete: func(payload any, ctx ntxctx.NTXContext) error {
-				p, ok := payload.(*Invite)
-				if !ok || p == nil || c.ucwEntity == nil {
-					return nil
-				}
-				// Cascade: remove the user-client-workspace row that mirrors the
-				// invite's (userId, clientId, workspaceId) triple. gox doesn't
-				// distinguish member vs owner on the UCW row directly — the
-				// soft-delete sweeps any matching row.
-				_, _ = c.ucwEntity.Delete(
-					`"user_id" = ? AND "client_id" = ? AND "workspace_id" = ?`,
-					p.UserId, p.ClientId, p.WorkspaceId,
-				)
-				return nil
-			},
+			// No AfterDelete cascade. Deleting an invite revokes an invitation; it
+			// held no seat. The old cascade deleted the membership matching the
+			// invite's UserId, which the create morph sets to the inviter, so
+			// revoking an invite took away the inviter's own seat.
 		},
-	})
-	c.SetLang(c.lang)
+	}
 }

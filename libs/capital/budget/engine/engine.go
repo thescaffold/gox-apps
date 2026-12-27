@@ -42,6 +42,8 @@ var (
 	// ErrCurrency: a composed budget in a currency other than the account's ("o-any:NGN:…" on a
 	// USD account). Its amount would otherwise be read at the band's rate in another currency.
 	ErrCurrency = errors.New("budget: the budget is in another currency than the account")
+	// ErrFundsShort: the workspace pays from its wallet, which doesn't cover the change (ShortError).
+	ErrFundsShort = errors.New("budget: the wallet is short")
 )
 
 // Members counts a workspace's members for product: a seat limit is never set below it. The host
@@ -58,7 +60,26 @@ type Engine struct {
 	now      func() time.Time
 	publish  Publisher
 	members  Members
+	funds    Funds
 }
+
+// Funds is what ws's wallet can still pay for product, in micro-units of currency: what it holds
+// less what the workspace owes (wallet.Available). It reads in the caller's transaction.
+type Funds func(tx *gorm.DB, ws, product, currency string) (int64, error)
+
+// ShortError: a change costs more now than the wallet can pay, and there is no card. It is an
+// ErrFundsShort.
+type ShortError struct {
+	Need, Have int64
+	Currency   string
+}
+
+func (e *ShortError) Error() string {
+	return fmt.Sprintf("budget: this costs %s %.2f now and the wallet can pay %.2f; fund the wallet first",
+		e.Currency, float64(e.Need)/float64(budget.Micro), float64(max(e.Have, 0))/float64(budget.Micro))
+}
+
+func (e *ShortError) Unwrap() error { return ErrFundsShort }
 
 // New validates the catalogues and returns an engine on db.
 func New(db *gorm.DB, catalogs ...*budget.Catalog) (*Engine, error) {
@@ -90,6 +111,12 @@ func (e *Engine) WithPublisher(p Publisher) *Engine { e.publish = p; return e }
 
 // WithMembers sets how the engine counts a workspace's members (the floor of its seat limit).
 func (e *Engine) WithMembers(m Members) *Engine { e.members = m; return e }
+
+// WithFunds lets workspaces without a card pay from a wallet (budget/wallet): one that holds the
+// budget converts a trial (AddFunds, and at the trial's end), a bigger band or a budget going past
+// 100% is refused without the money or a card for it, and Tick reminds a wallet short of the next
+// month. Without it nothing changes.
+func (e *Engine) WithFunds(f Funds) *Engine { e.funds = f; return e }
 
 // Catalog is product's catalogue.
 func (e *Engine) Catalog(product string) (*budget.Catalog, error) {
@@ -182,6 +209,7 @@ type state struct {
 	dirty    map[string]bool
 	events   []budget.Event
 	now      time.Time
+	currency string // the band account's, kept when its month is over and none follows
 }
 
 func (e *Engine) load(tx *gorm.DB, ws, product string, now time.Time) (*state, error) {
@@ -219,6 +247,9 @@ func (e *Engine) load(tx *gorm.DB, ws, product string, now time.Time) (*state, e
 
 // rollover closes a's months up to now and renews it while the subscription runs.
 func (s *state) rollover(a *budget.Account) error {
+	if a != nil && a.Budget == budget.BandBudget {
+		s.currency = a.Currency
+	}
 	for a != nil && a.Period < budget.Period(s.now) {
 		inv := a.Close(s.cat)
 		if err := s.saveAccount(a); err != nil {
@@ -269,8 +300,10 @@ func (s *state) renew(a *budget.Account, next time.Time) (*budget.Account, error
 		return nil, err
 	}
 	if sub.State == budget.StateTrial && a.Budget == budget.BandBudget {
-		// a trial running into a new month keeps what is left of its capped budget
-		n.Trial, n.Amount = true, max(a.Amount-a.Spent(), 0)
+		// a trial running into a new month keeps what is left of its capped budget (a staff
+		// override still in force carries over, D-422)
+		n.Trial, n.GraceHours = true, s.cat.TrialGraceHours
+		n.Reprice(max(a.Base()-a.Spent(), 0))
 		n.GroupCaps = map[string]int64{}
 		for g, c := range a.GroupCaps {
 			n.GroupCaps[g] = max(c-a.GroupUsed[g], 0)
@@ -650,7 +683,7 @@ func (e *Engine) Check(ctx context.Context, ws, product, sku string, qty int64) 
 // rest of the month, charged now (EvChargeDue, reason conversion).
 func (e *Engine) AddCard(ctx context.Context, ws, product string) error {
 	return e.do(ctx, ws, product, func(s *state) error {
-		wasTrial := s.sub.State == budget.StateTrial || (s.sub.State == budget.StateHalted && s.sub.Cause == budget.CauseTrialEnded)
+		wasTrial := s.sub.Convertible()
 		ev, err := s.sub.AddCard(s.now)
 		if err != nil {
 			return err
@@ -659,23 +692,229 @@ func (e *Engine) AddCard(ctx context.Context, ws, product string) error {
 		if !wasTrial {
 			return nil
 		}
-		band, ok := s.cat.Band(s.sub.BandKey)
-		if !ok {
-			return fmt.Errorf("%w: %s", ErrUnknownBand, s.sub.BandKey)
-		}
-		old := s.accounts[budget.BandBudget]
-		if old == nil { // halted past its month: start this one
-			if old, err = budget.Open(s.cat, ws, band, "", budget.PolicyHalt, true, s.now); err != nil {
+		return s.convert()
+	})
+}
+
+// convert makes a trial's account the paid one for the rest of the month and charges it.
+func (s *state) convert() error {
+	band, ok := s.cat.Band(s.sub.BandKey)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrUnknownBand, s.sub.BandKey)
+	}
+	old, err := s.trialAccount(band)
+	if err != nil {
+		return err
+	}
+	a, ev, err := old.Convert(s.cat, band, s.now)
+	if err != nil {
+		return err
+	}
+	s.accounts[budget.BandBudget], s.dirty[budget.BandBudget] = a, true
+	s.emit(ev...)
+	s.charge(a, a.Amount, budget.ChargeConversion, a.Period, s.now)
+	return nil
+}
+
+// trialAccount is the trial's account this month, started when it halted in an earlier one: in
+// the currency it was in, not the catalogue's.
+func (s *state) trialAccount(band budget.Band) (*budget.Account, error) {
+	if a := s.accounts[budget.BandBudget]; a != nil {
+		return a, nil
+	}
+	return budget.Open(s.cat, s.sub.Workspace, band, s.currency, budget.PolicyHalt, true, s.now)
+}
+
+// monthly is what a month of the band key costs, in the account's currency.
+func (s *state) monthly(key string) (int64, string, error) {
+	cur := s.currency
+	if cur == "" {
+		cur = s.cat.Currency
+	}
+	band, ok := s.cat.Band(key)
+	if !ok {
+		return 0, "", fmt.Errorf("%w: %s", ErrUnknownBand, key)
+	}
+	n, ok := band.AmountIn(cur, s.cat.Currency)
+	if !ok {
+		return 0, "", fmt.Errorf("%w: %s in %s", budget.ErrNoPrice, key, cur)
+	}
+	return n, strings.ToUpper(cur), nil
+}
+
+// fromWallet says whether ws pays from its wallet: it is past its trial, and there is no card.
+func (s *state) fromWallet() bool {
+	return s.e.funds != nil && !s.sub.Card && (s.sub.State == budget.StateActive || s.sub.State == budget.StateGrace)
+}
+
+// affords refuses (ShortError) a charge the wallet can't pay when there is no card for it.
+func (s *state) affords(amount int64, currency string) error {
+	if amount <= 0 || !s.fromWallet() {
+		return nil
+	}
+	have, err := s.e.funds(s.tx, s.sub.Workspace, s.sub.Product, currency)
+	if err != nil {
+		return err
+	}
+	if have < amount {
+		return &ShortError{Need: amount, Have: have, Currency: strings.ToUpper(currency)}
+	}
+	return nil
+}
+
+// fund converts a trial whose wallet can pay a month of its band.
+func (s *state) fund() (bool, error) {
+	if s.e.funds == nil || !s.sub.Convertible() {
+		return false, nil
+	}
+	need, cur, err := s.monthly(s.sub.BandKey)
+	if err != nil {
+		return false, err
+	}
+	have, err := s.e.funds(s.tx, s.sub.Workspace, s.sub.Product, cur)
+	if err != nil || need <= 0 || have < need {
+		return false, err
+	}
+	if a := s.accounts[budget.BandBudget]; a != nil {
+		a.Policy = budget.PolicyHalt // going past the budget needs a card
+	}
+	s.emit(s.sub.AddFunds(s.now)...)
+	return true, s.convert()
+}
+
+// AddFunds records a payment of amount that came into ws's wallet under reference, in the
+// transaction that credited it (WithDB). A wallet that now holds a month of the band counts as a
+// card: a trial converts, as AddCard does.
+func (e *Engine) AddFunds(ctx context.Context, ws, product string, amount int64, currency, reference string) (converted bool, err error) {
+	err = e.do(ctx, ws, product, func(s *state) error {
+		have := amount
+		if e.funds != nil {
+			var err error
+			if have, err = e.funds(s.tx, ws, product, currency); err != nil {
 				return err
 			}
 		}
-		a, ev, err := old.Convert(s.cat, band, s.now)
+		var err error
+		if converted, err = s.fund(); err != nil {
+			return err
+		}
+		s.emit(budget.Event{Type: budget.EvWalletFunded, Workspace: ws, Product: product, At: s.now, Data: map[string]any{
+			"amount": amount, "currency": strings.ToUpper(currency), "available": have, "reference": reference, "converted": converted}})
+		return nil
+	})
+	return converted, err
+}
+
+// WalletNeed is what ws's wallet is asked to hold: Month is what the next month costs (a smaller
+// band waiting for renewal counted), Available what the wallet can still pay.
+type WalletNeed struct {
+	State     budget.State `json:"state"`
+	Card      bool         `json:"card"`
+	Currency  string       `json:"currency"`
+	Month     int64        `json:"month"`
+	Available int64        `json:"available"`
+	// Minimum is the least to put in now: a month's budget for a trial (it then converts), or
+	// what the next month is short of. Suggested also covers what is left of this month when a
+	// trial converts in its second half, so the money lasts through the next renewal.
+	Minimum   int64 `json:"minimum"`
+	Suggested int64 `json:"suggested"`
+}
+
+// WalletNeed is what ws's wallet needs for product.
+func (e *Engine) WalletNeed(ctx context.Context, ws, product string) (*WalletNeed, error) {
+	n := &WalletNeed{}
+	err := e.do(ctx, ws, product, func(s *state) error {
+		key := s.sub.BandKey
+		if s.sub.NextBandKey != "" && !s.sub.Convertible() {
+			key = s.sub.NextBandKey
+		}
+		month, cur, err := s.monthly(key)
 		if err != nil {
 			return err
 		}
-		s.accounts[budget.BandBudget], s.dirty[budget.BandBudget] = a, true
+		var have int64
+		if e.funds != nil {
+			if have, err = e.funds(s.tx, ws, product, cur); err != nil {
+				return err
+			}
+		}
+		*n = WalletNeed{State: s.sub.State, Card: s.sub.Card, Currency: cur, Month: month, Available: have, Minimum: max(month-have, 0)}
+		n.Suggested = n.Minimum
+		if s.sub.Convertible() && !s.now.Before(budget.WalletRemindersAt(s.now)[0]) {
+			n.Suggested = max(month+budget.Prorate(month, s.now)-have, 0)
+		}
+		return nil
+	})
+	return n, err
+}
+
+// ExtendTrial moves ws's trial's end to until (staff, by, for reason). One halted at its end runs
+// again on what was left of its trial budget.
+func (e *Engine) ExtendTrial(ctx context.Context, ws, product string, until time.Time, by, reason string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		ev, err := s.sub.ExtendTrial(until, s.now, by, reason)
+		if err != nil {
+			return err
+		}
+		if s.accounts[budget.BandBudget] == nil {
+			band, ok := s.cat.Band(s.sub.BandKey)
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrUnknownBand, s.sub.BandKey)
+			}
+			a, err := s.trialAccount(band)
+			if err != nil {
+				return err
+			}
+			s.accounts[budget.BandBudget], s.dirty[budget.BandBudget] = a, true
+		}
 		s.emit(ev...)
-		s.charge(a, a.Amount, budget.ChargeConversion, a.Period, s.now)
+		return nil
+	})
+}
+
+// tickWallet converts a trial that ends with its wallet full, and reminds a wallet short of the
+// next month.
+func (s *state) tickWallet() error {
+	if s.e.funds == nil {
+		return nil
+	}
+	if s.sub.State == budget.StateTrial && !s.now.Before(s.sub.TrialEnds) {
+		_, err := s.fund()
+		return err
+	}
+	if s.sub.State != budget.StateActive || s.sub.Card {
+		return nil
+	}
+	key := s.sub.BandKey
+	if s.sub.NextBandKey != "" {
+		key = s.sub.NextBandKey
+	}
+	need, cur, err := s.monthly(key)
+	if err != nil {
+		return err
+	}
+	have, err := s.e.funds(s.tx, s.sub.Workspace, s.sub.Product, cur)
+	if err != nil {
+		return err
+	}
+	s.emit(s.sub.RemindWallet(s.now, need, have, cur)...)
+	return nil
+}
+
+// Override sets a staff override on a budget of ws (budgetName "" is the band's), or clears it
+// (o nil): the budget is never below o.Amount until o.Until, whatever re-prices it, and a
+// budget halted below that runs again (budget.Override; Origine D-422). by is the staff member.
+func (e *Engine) Override(ctx context.Context, ws, product, budgetName string, o *budget.Override, by string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		a := s.accounts[budgetName]
+		if a == nil {
+			return ErrNoSubscription
+		}
+		if o != nil && o.Amount <= 0 {
+			return fmt.Errorf("%w: an override's amount must be positive", budget.ErrInvalid)
+		}
+		s.emit(a.SetOverride(o, by, s.now)...)
+		s.dirty[budgetName] = true
 		return nil
 	})
 }
@@ -712,6 +951,9 @@ func (s *state) upgrade(bandKey string) error {
 	}
 	charge, ev, err := a.Upgrade(s.cat, band, s.now)
 	if err != nil {
+		return err
+	}
+	if err := s.affords(charge, a.Currency); err != nil {
 		return err
 	}
 	s.sub.BandKey, s.sub.NextBandKey = band.Key, ""
@@ -901,6 +1143,9 @@ func (e *Engine) SetPolicy(ctx context.Context, ws, product, budgetName string, 
 		if policy != budget.PolicyHalt && policy != budget.PolicyContinue {
 			return fmt.Errorf("%w: unknown policy %q", budget.ErrInvalid, policy)
 		}
+		if policy == budget.PolicyContinue && s.fromWallet() {
+			return ErrCardRequired // what goes past the budget is charged as it happens
+		}
 		a.Policy = policy
 		if thresholds != nil {
 			a.Thresholds = thresholds
@@ -1064,6 +1309,9 @@ func (e *Engine) Tick(ctx context.Context) error {
 			continue
 		}
 		err := e.do(ctx, k.WorkspaceID, k.Product, func(s *state) error {
+			if err := s.tickWallet(); err != nil {
+				return err
+			}
 			s.emit(s.sub.Tick(s.now)...)
 			return nil
 		})

@@ -520,7 +520,7 @@ func (c *AuthController) ssoAdmit(ctx context.Context, conn *sso.Connection, st 
 		c.seedDefaultRoles()
 		identityuser.Created(c.tracker, u, st.ClientID, wsID(ws), "sso")
 	} else {
-		if closed, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "closed_at"); closed != nil {
+		if c.closedForGood(u.Id) {
 			return ssoFail(st.ReturnTo, "denied")
 		}
 		if suspended, _ := c.attributeEntity.First(`"user_id" = ? AND "key" = ?`, u.Id, "suspended_at"); suspended != nil {
@@ -571,6 +571,7 @@ func (c *AuthController) SsoExchange(dto *SsoExchangeDto) types.Output {
 	}); stop {
 		return out
 	}
+	c.reopen(u.Id) // signing in during a deletion grace period keeps the account
 	workspaces := c.workspacesForUser(u.Id, res.ClientID)
 	workspaceID := ""
 	if len(workspaces) > 0 {

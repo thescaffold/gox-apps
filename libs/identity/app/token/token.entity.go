@@ -25,6 +25,12 @@ type Token struct {
 	ExpiresAt   *time.Time `gorm:"column:expires_at;type:timestamp"              json:"expiresAt,omitempty"`
 	ExpiredAt   *time.Time `gorm:"column:expired_at;type:timestamp"              json:"expiredAt,omitempty"`
 	Status      *string    `gorm:"column:status;type:varchar(255)"               json:"status,omitempty"`
+	// Refresh tokens: Family is shared by every token rotated from one
+	// sign-in; UsedAt is set when one is exchanged; LastUsedAt is for idle
+	// expiry (IDENTITY_REFRESH_ROTATION).
+	Family     *string    `gorm:"column:family;type:varchar(36)"        json:"-"`
+	UsedAt     *time.Time `gorm:"column:used_at;type:timestamptz"      json:"-"`
+	LastUsedAt *time.Time `gorm:"column:last_used_at;type:timestamptz" json:"-"`
 }
 
 func (Token) TableName() string { return "IdentityTokens" }

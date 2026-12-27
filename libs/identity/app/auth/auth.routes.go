@@ -14,14 +14,16 @@ var ROUTES = router.ForRoutes(
 	router.Post("/oauth/web/access-token", []any{AuthController{}, "OAuthAccessToken"}),
 	router.Post("/oauth/server/access-token", []any{AuthController{}, "OAuthAccessToken"}),
 	router.Post("/oauth/device/access-token", []any{AuthController{}, "OAuthAccessToken"}),
-	router.Post("/initiate", []any{AuthController{}, "Initiate"}),
+	// A proof-of-work challenge for the sign-up and code forms (pow.go).
+	router.Post("/pow/challenge", []any{AuthController{}, "PowChallenge"}, requestInfo()...),
+	router.Post("/initiate", []any{AuthController{}, "Initiate"}, requestInfo()...),
 	router.Post("/verify", []any{AuthController{}, "Verify"}),
 	router.Post("/secret", []any{AuthController{}, "Secret"}, requestInfo()...),
 	router.Post("/login", []any{AuthController{}, "Login"}, requestInfo()...),
 	// A native app's way to stay signed in: refresh token in, new access token out.
 	router.Post("/refresh", []any{AuthController{}, "Refresh"}),
 	// Passwordless sign-in: ask for a code, verify it, get tokens (creates the account on first use).
-	router.Post("/otp", []any{AuthController{}, "OtpRequest"}),
+	router.Post("/otp", []any{AuthController{}, "OtpRequest"}, requestInfo()...),
 	router.Post("/otp/verify", []any{AuthController{}, "OtpVerify"}, requestInfo()...),
 	// Enterprise single sign-on (OpenID Connect). start/callback/exchange are
 	// the browser flow and carry no session; connection is the admin's.
@@ -59,13 +61,22 @@ var ROUTES = router.ForRoutes(
 	router.Post("/my/workspaces", []any{AuthController{}, "CreateMyWorkspace"}, requireUser()...),
 	router.Patch("/my/workspaces/:id", []any{AuthController{}, "UpdateMyWorkspace"}, requireUser()...),
 	router.Post("/account/close", []any{AuthController{}, "CloseAccount"}, requireUser()...),
+	router.Delete("/account", []any{AuthController{}, "CloseAccount"}, requireUser()...),
+	// A data export behind a fresh second factor and a single-use 24 h link (export.go).
+	router.Post("/account/export", []any{AuthController{}, "RequestExport"}, requireUser()...),
+	router.Get("/account/exports", []any{AuthController{}, "Exports"}, requireUser()...),
+	router.Get("/account/export/download", []any{AuthController{}, "DownloadExport"}, requestInfo()...),
+	// The legal documents in force (open), and a person's own acceptances (legal.go).
+	router.Get("/legal", []any{AuthController{}, "LegalDocuments"}),
+	router.Get("/legal/status", []any{AuthController{}, "LegalStatus"}, requireUser()...),
+	router.Post("/legal/accept", []any{AuthController{}, "AcceptLegal"}, requireUser()...),
 	// A person renames themself, and changes their sign-in email once a code sent to the new
 	// address is entered (account_email.go).
 	router.Patch("/account", []any{AuthController{}, "UpdateAccount"}, requireUser()...),
 	router.Post("/account/email", []any{AuthController{}, "EmailChangeStart"}, requireUser()...),
 	router.Post("/account/email/verify", []any{AuthController{}, "EmailChangeVerify"}, requireUser()...),
 	router.Post("/switch", []any{AuthController{}, "SwitchWorkspace"}, requireUser()...),
-	router.Post("/reset-secret/initiate", []any{AuthController{}, "ResetSecretInitiate"}),
+	router.Post("/reset-secret/initiate", []any{AuthController{}, "ResetSecretInitiate"}, requestInfo()...),
 	router.Post("/reset-secret/verify", []any{AuthController{}, "ResetSecretVerify"}),
 	router.Post("/reset-secret/update", []any{AuthController{}, "ResetSecretUpdate"}),
 	// PLAN M1-40: the browser shell's device surface.

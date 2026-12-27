@@ -25,19 +25,22 @@ type Fake struct {
 	mu        sync.Mutex
 	refs      map[string]string // reference → email
 	customers map[string]string // reference → customer (InitCheckFor)
+	amounts   map[string]int64  // reference → what Init was asked to take
+	currency  map[string]string
 }
 
 // NewFake is a Fake registered under name (stripe, paystack, …).
 func NewFake(name string) *Fake {
-	return &Fake{name: name, refs: map[string]string{}, customers: map[string]string{}}
+	return &Fake{name: name, refs: map[string]string{}, customers: map[string]string{}, amounts: map[string]int64{}, currency: map[string]string{}}
 }
 
 func (f *Fake) Name() string { return f.name }
 
-func (f *Fake) Init(_, _, email, _, _, _ string, _ float64, _ string) (map[string]any, error) {
+func (f *Fake) Init(_, _, email, _, _, _ string, amount float64, currency string) (map[string]any, error) {
 	ref := "FAKE-" + strings.ToUpper(f.name) + "-" + uuid.NewString()
 	f.mu.Lock()
 	f.refs[ref] = email
+	f.amounts[ref], f.currency[ref] = int64(amount), strings.ToUpper(currency)
 	f.mu.Unlock()
 	return map[string]any{"reference": ref, "secret": "fake_secret_" + ref}, nil
 }
@@ -109,6 +112,24 @@ func (f *Fake) VerifyCheck(userID, clientID, workspaceID, reference string, amou
 	return f.Verify(userID, clientID, workspaceID, reference, amount, currency)
 }
 
+// Paid says the payment of a reference this Fake issued was made in full; an email with "+pending"
+// leaves it on its way, as a bank transfer.
+func (f *Fake) Paid(reference string) (*capitalpayment.Taken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	email, ok := f.refs[reference]
+	switch {
+	case !ok:
+		return &capitalpayment.Taken{Message: "Transaction reference not found"}, nil
+	case strings.Contains(email, "+unreachable"):
+		return nil, &capitalpayment.ProviderError{Provider: f.name, Op: "verify", Err: errors.New("fake: the provider did not answer")}
+	}
+	out := &capitalpayment.Taken{Amount: f.amounts[reference], Currency: f.currency[reference], Channel: "bank_transfer"}
+	out.Pending = strings.Contains(email, "+pending")
+	out.Paid = !out.Pending
+	return out, nil
+}
+
 // Refund accepts every refund.
 func (f *Fake) Refund(reference string, _ float64, _ string) (*capitalpayment.ProviderResponse, error) {
 	return &capitalpayment.ProviderResponse{Status: true, Title: "Refund", Message: "Refund queued", Data: map[string]any{"reference": reference, "status": "pending"}}, nil
@@ -117,6 +138,8 @@ func (f *Fake) Refund(reference string, _ float64, _ string) (*capitalpayment.Pr
 var (
 	_ capitalpayment.CustomerCardChecker = (*Fake)(nil)
 	_ capitalpayment.Refunder            = (*Fake)(nil)
+	_ capitalpayment.PaymentReader       = (*Fake)(nil)
+	_ capitalpayment.PaymentReader       = (*Paystack)(nil)
 )
 
 // CalculateTax is Stripe Tax's stand-in: no tax, reverse-charged when the buyer gives a tax ID

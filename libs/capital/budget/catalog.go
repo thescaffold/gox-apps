@@ -176,6 +176,9 @@ type Catalog struct {
 	TrialCapPrices map[string]int64 `json:"trialCapPrices,omitempty"`
 	// TrialGroupCaps bounds groups of items during a trial ("lookups": $2).
 	TrialGroupCaps map[string]int64 `json:"trialGroupCaps,omitempty"`
+	// TrialGraceHours is how long a trial that reached its budget keeps what runs before it
+	// halts (EvTrialGrace at the start). 0 halts at once.
+	TrialGraceHours int `json:"trialGraceHours,omitempty"`
 }
 
 // Item is the item sold as sku at t.

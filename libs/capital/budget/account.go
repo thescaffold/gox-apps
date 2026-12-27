@@ -85,6 +85,13 @@ type Account struct {
 	Halted       bool            `json:"halted,omitempty"`
 	HaltReason   string          `json:"haltReason,omitempty"`
 	GroupHalted  map[string]bool `json:"groupHalted,omitempty"`
+
+	// Override is a staff raise of the limit (override.go); nil is none.
+	Override *Override `json:"override,omitempty"`
+	// GraceHours is how long a trial at its budget keeps running (the catalogue's
+	// TrialGraceHours), GraceUntil when the grace that started ends.
+	GraceHours int        `json:"graceHours,omitempty"`
+	GraceUntil *time.Time `json:"graceUntil,omitempty"`
 }
 
 // ErrNoPrice: the item or band has no price in the account's currency.
@@ -119,6 +126,7 @@ func Open(cat *Catalog, ws string, band Band, currency string, policy Policy, tr
 	if trial {
 		a.Amount = trialAmount(cat, currency, amount)
 		a.GroupCaps = copyMap(cat.TrialGroupCaps)
+		a.GraceHours = cat.TrialGraceHours
 	}
 	return a, nil
 }
@@ -141,7 +149,7 @@ func trialAmount(cat *Catalog, currency string, amount int64) int64 {
 // old one runs again when the new one is larger than what it spent.
 func (a *Account) TrialUpgrade(cat *Catalog, band Band, amount int64, now time.Time) []Event {
 	a.BandKey, a.BandAmount = band.Key, amount
-	a.Amount = trialAmount(cat, a.Currency, amount)
+	a.Reprice(trialAmount(cat, a.Currency, amount)) // a staff override stays (D-422)
 	for th := range a.Crossed {
 		if a.Spent() < mulDiv(a.Amount, int64(th), 10_000) {
 			delete(a.Crossed, th)
@@ -276,6 +284,7 @@ func (a *Account) Convert(cat *Catalog, band Band, now time.Time) (*Account, []E
 	}
 	next.Amount = Prorate(next.BandAmount, now)
 	next.StepBP, next.OverageCap, next.Thresholds = a.StepBP, a.OverageCap, a.Thresholds
+	a.carryOverride(next, now)
 	for id, r := range a.Running {
 		if next.Running == nil {
 			next.Running = map[string]Running{}
@@ -367,7 +376,10 @@ func (a *Account) Accrue(cat *Catalog, now time.Time) []Event {
 		r.Since = now.UTC()
 		a.Running[id] = r
 	}
-	return a.evaluate(now)
+	if a.Trial {
+		a.GraceHours = cat.TrialGraceHours // a trial opened before the catalogue had it
+	}
+	return append(a.expireOverride(now), a.evaluate(now)...)
 }
 
 // burn is what running items cost an hour.
@@ -421,6 +433,9 @@ func (a *Account) event(typ string, now time.Time, data map[string]any) Event {
 func (a *Account) evaluate(now time.Time) []Event {
 	var out []Event
 	spent := a.Spent()
+	if a.GraceUntil != nil && spent < a.Amount {
+		a.GraceUntil = nil // room again: a later grace starts afresh
+	}
 	if a.Amount > 0 {
 		ths := a.Thresholds
 		if len(ths) == 0 {
@@ -459,6 +474,9 @@ func (a *Account) evaluate(now time.Time) []Event {
 		a.Absorbed = min(spent-a.Amount, mulDiv(a.Amount, AbsorbBP, 10_000))
 		if a.Halted {
 			return out
+		}
+		if grace, ev := a.inGrace(now); grace {
+			return append(out, ev...) // a trial's grace before it halts (D-422)
 		}
 		return append(out, a.halt(ReasonBudget, now))
 	}
@@ -522,7 +540,7 @@ type Decision struct {
 	// Warn: allowed, but the budget runs out before the month ends; HoursLeft says when.
 	Warn      bool    `json:"warn,omitempty"`
 	HoursLeft float64 `json:"hoursLeft,omitempty"`
-	// Reason when refused: halted, group, min_band.
+	// Reason when refused: halted, grace (a trial at its budget), group, min_band.
 	Reason string `json:"reason,omitempty"`
 	// Monthly is what the month would cost with it; Suggest is the smallest band that covers
 	// it ("" when only a custom band does, or when nothing needs to change).
@@ -568,6 +586,10 @@ func (a *Account) Check(cat *Catalog, it Item, qty int64, now time.Time) Decisio
 	case a.Halted:
 		d.Allow, d.Reason = false, "halted"
 		return d
+	case a.GraceUntil != nil:
+		// a trial in its grace keeps what runs, nothing new (D-422)
+		d.Allow, d.Reason = false, "grace"
+		return d
 	case it.Group != "" && a.GroupHalted[it.Group]:
 		d.Allow, d.Reason = false, "group"
 		return d
@@ -601,7 +623,7 @@ func (a *Account) Upgrade(cat *Catalog, band Band, now time.Time) (int64, []Even
 	}
 	charge := Prorate(amount-a.BandAmount, now)
 	a.BandKey, a.BandAmount = band.Key, amount
-	a.Amount += charge
+	a.Reprice(a.Base() + charge)
 	// thresholds are of the new amount: forget the ones no longer crossed
 	for th := range a.Crossed {
 		if a.Spent() < mulDiv(a.Amount, int64(th), 10_000) {
@@ -660,6 +682,7 @@ func (a *Account) Renew(cat *Catalog, band Band, now time.Time) (*Account, []Eve
 		return nil, nil, err
 	}
 	next.StepBP, next.OverageCap, next.Thresholds = a.StepBP, a.OverageCap, a.Thresholds
+	a.carryOverride(next, now)
 	start := PeriodStart(now)
 	for id, r := range a.Running {
 		if next.Running == nil {

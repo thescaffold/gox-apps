@@ -70,8 +70,9 @@ func orgError(title string, err error) types.Output {
 }
 
 // assignHandle gives a new workspace its handle (wanted, when free and valid,
-// else one made from base) and region.
-func (c *AuthController) assignHandle(ws *identityworkspace.Workspace, wanted, base, region string) error {
+// else one made from base) and region. After a lost race the handle made from
+// base takes a random ending.
+func (c *AuthController) assignHandle(ws *identityworkspace.Workspace, wanted, base, region string, lostRace bool) error {
 	if c.db == nil {
 		return nil
 	}
@@ -90,7 +91,11 @@ func (c *AuthController) assignHandle(ws *identityworkspace.Workspace, wanted, b
 		}
 	} else {
 		var err error
-		if h, err = org.FreeHandle(ctx, c.db.DB, org.HandleFor(base)); err != nil {
+		pick := org.FreeHandle
+		if lostRace {
+			pick = org.FreeHandleRandom
+		}
+		if h, err = pick(ctx, c.db.DB, org.HandleFor(base)); err != nil {
 			return err
 		}
 	}
@@ -100,6 +105,29 @@ func (c *AuthController) assignHandle(ws *identityworkspace.Workspace, wanted, b
 	}
 	ws.Handle, ws.Region = &h, &r
 	return nil
+}
+
+// insertWithHandle gives ws its handle and region (assignHandle) and inserts
+// it. Another workspace can take the same handle between the lookup and the
+// insert; then a handle made from base is picked again, and a wanted one is
+// reported taken.
+func (c *AuthController) insertWithHandle(ws *identityworkspace.Workspace, wanted, base, region string) error {
+	for attempt := 1; ; attempt++ {
+		if err := c.assignHandle(ws, wanted, base, region, attempt > 1); err != nil {
+			return err
+		}
+		err := c.workspaceEntity.Insert(ws)
+		if !org.IsHandleConflict(err) {
+			return err
+		}
+		if strings.TrimSpace(wanted) != "" {
+			return org.ErrHandleTaken
+		}
+		if attempt == org.HandleAttempts {
+			return err
+		}
+		ws.Id = "" // the refused row was not stored; the next insert gets a fresh id
+	}
 }
 
 // MyWorkspaces lists the workspaces the caller belongs to, with their role.
@@ -139,10 +167,10 @@ func (c *AuthController) CreateMyWorkspace(dto *CreateMyWorkspaceDto) types.Outp
 	ws := &identityworkspace.Workspace{
 		UserId: dto.Ctx.UserID, ClientId: dto.Ctx.ClientID, Name: name, Slug: utils.Reference("WS", 16),
 	}
-	if err := c.assignHandle(ws, dto.Handle, name, dto.Region); err != nil {
-		return orgError(title, err)
-	}
-	if err := c.workspaceEntity.Insert(ws); err != nil {
+	if err := c.insertWithHandle(ws, dto.Handle, name, dto.Region); err != nil {
+		if errors.Is(err, org.ErrHandleTaken) || errors.Is(err, org.ErrHandleInvalid) || errors.Is(err, org.ErrRegion) {
+			return orgError(title, err)
+		}
 		return response.InternalServerError(title, "could not create the workspace")
 	}
 	owner := "owner"

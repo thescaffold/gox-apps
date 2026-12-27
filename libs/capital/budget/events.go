@@ -51,6 +51,15 @@ const (
 	// Neither is a deletion: hosts that purge on EvDeleted leave these alone.
 	EvCancelled  = "budget.cancelled"
 	EvReinstated = "budget.reinstated"
+
+	// EvWalletFunded: a payment came into the workspace's wallet (budget/wallet); Data "amount",
+	// "currency", "available" (after it, less what is owed), "reference" and "converted".
+	EvWalletFunded = "budget.wallet.funded"
+	// EvWalletReminder: the workspace pays from its wallet, which holds less than next month's
+	// budget; Data "need", "have", "short", "currency", "renews" and "daysLeft".
+	EvWalletReminder = "budget.wallet.reminder"
+	// EvTrialExtended: staff moved a trial's end; Data "trialEnds", "by", "reason".
+	EvTrialExtended = "budget.trial.extended"
 )
 
 // Charge reasons on EvChargeDue.

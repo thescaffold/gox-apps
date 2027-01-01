@@ -222,6 +222,7 @@ func TestBudgetRoutesGuards(t *testing.T) {
 		"POST /budget/upgrade Upgrade":                       "caller",
 		"POST /budget/downgrade Downgrade":                   "caller",
 		"POST /budget/change Change":                         "caller",
+		"PUT /budget/currency SetCurrency":                   "caller",
 		"PUT /budget/policy SetPolicy":                       "caller",
 		"POST /budget/addons AddonOn":                        "caller",
 		"DELETE /budget/addons/:budget AddonOff":             "caller",

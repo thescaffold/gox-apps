@@ -818,6 +818,8 @@ type WalletNeed struct {
 	// trial converts in its second half, so the money lasts through the next renewal.
 	Minimum   int64 `json:"minimum"`
 	Suggested int64 `json:"suggested"`
+	// Owed is what a failed payment left owing: once the wallet holds it, usage goes on.
+	Owed int64 `json:"owed,omitempty"`
 }
 
 // WalletNeed is what ws's wallet needs for product.
@@ -843,7 +845,10 @@ func (e *Engine) WalletNeed(ctx context.Context, ws, product string) (*WalletNee
 		if s.sub.Convertible() && !s.now.Before(budget.WalletRemindersAt(s.now)[0]) {
 			n.Suggested = max(month+budget.Prorate(month, s.now)-have, 0)
 		}
-		return nil
+		if s.failed() {
+			n.Owed, err = s.unpaid()
+		}
+		return err
 	})
 	return n, err
 }
@@ -1233,6 +1238,8 @@ type Summary struct {
 	// Floors is, for each band on the ladder, the least it must be for what is held (Floor),
 	// in the account's currency; a band below its floor is greyed out in the picker.
 	Floors map[string]int64 `json:"floors,omitempty"`
+	// CurrencyOpen: nobody has paid yet, so the budget can still move to another currency (SetCurrency).
+	CurrencyOpen bool `json:"currencyOpen"`
 }
 
 // fits refuses band when it is below a month of what a holds.
@@ -1289,6 +1296,10 @@ func (e *Engine) Get(ctx context.Context, ws, product string) (*Summary, error) 
 					out.Floors[b.Key] = f
 				}
 			}
+		}
+		_, err := s.movable()
+		if out.CurrencyOpen = err == nil; err != nil && !errors.Is(err, budget.ErrState) && !errors.Is(err, ErrUnknownBand) {
+			return err
 		}
 		return nil
 	})

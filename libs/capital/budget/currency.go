@@ -22,6 +22,16 @@ func (c *Catalog) rate(from, to string) (num, den int64, ok bool) {
 	return 0, 0, false
 }
 
+// Convert is amount of the currency from in currency to, at the rate the catalogue's prices have;
+// false when it has no price in one of them.
+func (c *Catalog) Convert(amount int64, from, to string) (int64, bool) {
+	num, den, ok := c.rate(from, to)
+	if !ok {
+		return 0, false
+	}
+	return mulDiv(amount, num, den), true
+}
+
 // BandIn is the band that stands for the one with key in currency: itself, or for a composed
 // budget the nearest amount offered in that currency.
 func (c *Catalog) BandIn(key, from, currency string) (Band, error) {

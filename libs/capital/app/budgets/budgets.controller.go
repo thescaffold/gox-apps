@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/awesome-goose/goose/types"
@@ -18,6 +19,13 @@ const title = "budget"
 
 type BudgetController struct {
 	svc *BudgetService `inject:""`
+}
+
+// providerSilent answers for a payment provider that failed: people read what to do, and the
+// provider's own words, which are about our request and not about them, go to the log.
+func providerSilent(err error) types.Output {
+	slog.Error("budget: a payment provider failed", "error", err.Error())
+	return response.ErrorCode(title, "the payment company did not answer; try again in a few minutes", http.StatusServiceUnavailable, "provider_unavailable")
 }
 
 // fail turns an engine error into the response a caller can act on.
@@ -43,7 +51,7 @@ func fail(err error) types.Output {
 	case errors.Is(err, ErrCardDeclined):
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_declined")
 	case errors.Is(err, ErrProviderUnavailable):
-		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "provider_unavailable")
+		return providerSilent(err)
 	case errors.Is(err, engine.ErrFundsShort):
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "wallet_short")
 	case errors.Is(err, wallet.ErrNoRail):
@@ -53,7 +61,7 @@ func fail(err error) types.Output {
 	case errors.Is(err, wallet.ErrAmount):
 		return response.ErrorCode(title, msg, http.StatusBadRequest, "amount")
 	case errors.Is(err, wallet.ErrUnavailable):
-		return response.ErrorCode(title, msg, http.StatusServiceUnavailable, "provider_unavailable")
+		return providerSilent(err)
 	case errors.Is(err, engine.ErrCardRequired):
 		return response.ErrorCode(title, msg, http.StatusPaymentRequired, "card_required")
 	case errors.Is(err, engine.ErrBandTooSmall):

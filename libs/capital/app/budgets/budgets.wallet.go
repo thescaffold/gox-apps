@@ -52,6 +52,8 @@ type WalletFundDto struct {
 	Email   string            `json:"email"`
 	// Amount is in micro-units of the budget's currency.
 	Amount int64 `json:"amount"`
+	// Resume: the browser can go on with a payment the server opened (Setup.AccessCode).
+	Resume bool `json:"resume"`
 }
 
 type WalletConfirmDto struct {
@@ -118,6 +120,11 @@ func (c *BudgetController) WalletFund(dto *WalletFundDto) types.Output {
 	s, err := w.Start(ctx, dto.NTX.WorkspaceID, prod, dto.NTX.UserID, email, dto.Amount)
 	if err != nil {
 		return fail(err)
+	}
+	if dto.Resume {
+		if err := w.Open(ctx, dto.NTX.WorkspaceID, dto.NTX.UserID, s); err != nil {
+			return fail(err)
+		}
 	}
 	return response.Success(s, title, "pay with the provider, then confirm", nil)
 }

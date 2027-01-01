@@ -206,7 +206,7 @@ func TestConversionIsCharged(t *testing.T) {
 		t.Fatalf("run = %+v", res)
 	}
 	c := r.pay.last()
-	if c.amount != 2500 || c.currency != "usd" || c.ref != ch[0].Reference || c.ref != Reference(ch[0].Key) || c.ws != "ws1" {
+	if c.amount != 2500 || c.currency != "usd" || c.ref != ch[0].Reference || c.ws != "ws1" {
 		t.Fatalf("charged %+v", c)
 	}
 	if got := r.charges(t, "ws1")[0]; got.State != StatePaid || got.PaidAt == nil || got.Attempts != 1 || got.Provider != "stripe" {
@@ -265,8 +265,8 @@ func TestDeclinedRenewalGraceAndRecovery(t *testing.T) {
 	if st := r.state(t, "ws1"); st != budget.StateActive {
 		t.Fatalf("paid, but the subscription is %s", st)
 	}
-	if r.pay.last().ref != renewal.Reference {
-		t.Fatal("a retry used another reference")
+	if r.pay.last().ref == renewal.Reference {
+		t.Fatal("a retry after a decline used the declined reference")
 	}
 }
 
@@ -517,8 +517,21 @@ func TestMinorAndReference(t *testing.T) {
 	if Minor(budget.Dollars(25)) != 2500 || Minor(4_995_000) != 500 || Minor(4_994_999) != 499 || Minor(-5_000) != -1 {
 		t.Fatal("Minor")
 	}
-	a, b := Reference("ws/p//renewal/2026-12"), Reference("ws/p//renewal/2027-01")
-	if a == b || len(a) != 32 || a != Reference("ws/p//renewal/2026-12") {
-		t.Fatalf("references %s %s", a, b)
+	const key = "ws/p//renewal/2026-12"
+	a := Reference("envelope", key, 1)
+	if a != Reference("Envelope", key, 1) || !strings.HasPrefix(a, "envelope-bud-") {
+		t.Fatalf("reference %s", a)
+	}
+	for _, b := range []string{Reference("envelope", "ws/p//renewal/2027-01", 1), Reference("envelope", key, 2), Reference("origine", key, 1)} {
+		if a == b {
+			t.Fatalf("two charges under %s", a)
+		}
+	}
+	// the longest name, and a client that is no product's name, fit the column (64)
+	if n := len(Reference("abcdefghijklmnopqrstuvwx", key, 9999)); n > 64 {
+		t.Fatalf("a reference of %d characters", n)
+	}
+	if c := Reference("3f0c2d1e-0000-4000-8000-000000000001", key, 1); !strings.HasPrefix(c, "bud-") {
+		t.Fatalf("reference %s", c)
 	}
 }

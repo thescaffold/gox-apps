@@ -8,8 +8,10 @@
 //	… every minute: c.Run(ctx, 50)          // charge what is due
 //	… after a new card: c.Retry(ctx, ws)    // try the unpaid charges again now
 //
-// Every charge has one provider reference, made from the event's key, for all its attempts: a
-// retry after no answer charges once (Stripe's Idempotency-Key, Paystack's duplicate reference).
+// A charge keeps its provider reference until the provider settles it, so a retry after no answer
+// charges once; one that may have been taken is read first (payment.ChargeReader), not sent again.
+// After a decline the next try has a new reference: Paystack answers a used one with its first
+// outcome, whatever card is offered. References name the product (payment.NewReference's form).
 //
 // Declined charges are tried again 1, 3, 5 and 7 days after the first decline, then every 2 days
 // until the engine deletes the workspace (7 days after the grace ends); then the charge is void.
@@ -125,10 +127,15 @@ const ProviderWallet = "wallet"
 // WithClock sets the collector's clock (tests).
 func (c *Collector) WithClock(now func() time.Time) *Collector { c.now = now; return c }
 
-// Reference is the provider reference for a charge key: the same for every attempt.
-func Reference(key string) string {
+// Reference is the provider reference of a charge key's try (1 and up; each decline begins
+// another), for the client whose charge it is: "<product>-bud-<id>-<try>".
+func Reference(client, key string, try int) string {
 	sum := sha256.Sum256([]byte(key))
-	return "bud_" + hex.EncodeToString(sum[:14])
+	id := hex.EncodeToString(sum[:14])
+	if tag := payment.ProductTag(client); tag != "" {
+		return fmt.Sprintf("%s-%s-%s-%d", tag, payment.KindBudget, id, try)
+	}
+	return fmt.Sprintf("%s-%s-%d", payment.KindBudget, id, try)
 }
 
 // Enqueue queues a budget.charge.due event as a charge (others are ignored); a repeated key is
@@ -153,7 +160,7 @@ func (c *Collector) Enqueue(tx *gorm.DB, ev budget.Event) error {
 	if at.IsZero() {
 		at = c.now().UTC()
 	}
-	ch := Charge{Key: key, Reference: Reference(key), WorkspaceID: ev.Workspace, Product: ev.Product, Budget: ev.Budget,
+	ch := Charge{Key: key, Reference: Reference(c.client, key, 1), WorkspaceID: ev.Workspace, Product: ev.Product, Budget: ev.Budget,
 		Reason: reason, BandKey: band, Amount: amount, Currency: strings.ToUpper(cur), State: StateDue, NextAt: &at,
 		CreatedAt: at, UpdatedAt: at}
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoNothing: true}).Create(&ch).Error
@@ -234,6 +241,9 @@ func (c *Collector) attempt(ctx context.Context, ch *Charge, now time.Time) (str
 	} else if err != nil {
 		return c.unknown(ctx, ch, now, "", err)
 	}
+	if out, settled, err := c.read(ctx, ch, now); settled || err != nil {
+		return out, err
+	}
 	if paid, err := c.fromWallet(ctx, ch, now); err != nil {
 		return c.unknown(ctx, ch, now, "", err)
 	} else if paid {
@@ -261,38 +271,77 @@ func (c *Collector) attempt(ctx context.Context, ch *Charge, now time.Time) (str
 		cur = strings.ToLower(cur)
 	}
 	ch.Attempts++
-	if c.wallet != nil {
-		// said before asking: a server that stops before the answer is saved must not have the
-		// wallet pay what the card may have paid
-		if err := c.save(ctx, ch, map[string]any{"attempts": ch.Attempts, "code": codeUnavailable, "provider": card.Name, "updated_at": now}, nil); err != nil {
-			return StateDue, err
-		}
+	// said before asking: a server that stops before the answer is saved must not have the wallet,
+	// or another card, pay what this card may have paid
+	if err := c.save(ctx, ch, map[string]any{"attempts": ch.Attempts, "code": codeUnavailable, "provider": card.Name, "updated_at": now}, nil); err != nil {
+		return StateDue, err
 	}
 	resp, err := pr.Charge(card, "", c.client, ch.WorkspaceID, ch.Reference, float64(Minor(ch.Amount)), cur)
+	if err == nil && resp == nil {
+		err = errors.New("the provider gave no answer")
+	}
+	if err != nil {
+		return c.unknown(ctx, ch, now, card.Name, err)
+	}
+	return c.answered(ctx, ch, now, card.Name, resp)
+}
+
+// unsettled says a provider may have taken ch: it is pending, or its last try got no answer.
+func (ch *Charge) unsettled() bool {
+	return ch.State == StatePending || (ch.Attempts > 0 && ch.Code == codeUnavailable)
+}
+
+// read asks the provider of an unsettled charge what became of it. settled is false when there is
+// nothing to read: the provider never got the charge, or can't say (it is then sent again under
+// its reference, as before).
+func (c *Collector) read(ctx context.Context, ch *Charge, now time.Time) (out string, settled bool, err error) {
+	if !ch.unsettled() {
+		return "", false, nil
+	}
+	pr, ok := c.providers[ch.Provider].(payment.ChargeReader)
+	if !ok {
+		return "", false, nil
+	}
+	card, err := c.cards.Card(ctx, ch.WorkspaceID)
+	if err != nil && !errors.Is(err, ErrNoCard) {
+		out, err = c.unknown(ctx, ch, now, "", err)
+		return out, true, err
+	}
+	resp, err := pr.Settled(card, ch.Reference, float64(Minor(ch.Amount)), strings.ToUpper(ch.Currency))
 	switch {
 	case err != nil:
-		return c.unknown(ctx, ch, now, card.Name, err)
+		out, err = c.unknown(ctx, ch, now, ch.Provider, err)
 	case resp == nil:
-		return c.unknown(ctx, ch, now, card.Name, errors.New("the provider gave no answer"))
+		ch.State, ch.Code = StateDue, ""
+		return "", false, nil
+	default:
+		out, err = c.answered(ctx, ch, now, ch.Provider, resp)
+	}
+	return out, true, err
+}
+
+// answered saves the provider's answer to a charge.
+func (c *Collector) answered(ctx context.Context, ch *Charge, now time.Time, provider string, resp *payment.ProviderResponse) (string, error) {
+	switch {
 	case resp.Status:
-		return c.settle(ctx, ch, now, StatePaid, "", resp.Message, card.Name)
+		return c.settle(ctx, ch, now, StatePaid, "", resp.Message, provider)
 	case resp.Code == payment.CodePending:
 		next := now.Add(c.Pending)
 		return StatePending, c.save(ctx, ch, map[string]any{"state": StatePending, "attempts": ch.Attempts, "next_at": next,
-			"provider": card.Name, "code": resp.Code, "message": resp.Message, "updated_at": now}, nil)
+			"provider": provider, "code": resp.Code, "message": resp.Message, "updated_at": now}, nil)
 	}
 	code := resp.Code
 	if code == "" {
 		code = payment.CodeDeclined
 	}
-	return c.decline(ctx, ch, now, card.Name, code, resp.Message)
+	return c.decline(ctx, ch, now, provider, code, resp.Message)
 }
 
 // fromWallet takes ch from the wallet and marks it paid, in one transaction. A charge a provider
 // may still have taken (pending, or tried without an answer, codeUnavailable) is left to that
 // provider: paying it here too would take it twice.
 func (c *Collector) fromWallet(ctx context.Context, ch *Charge, now time.Time) (bool, error) {
-	if c.wallet == nil || ch.State == StatePending || (ch.Attempts > 0 && ch.Code == codeUnavailable) {
+	if c.wallet == nil || ch.unsettled() {
 		return false, nil
 	}
 	paid := false
@@ -389,7 +438,8 @@ func (c *Collector) decline(ctx context.Context, ch *Charge, now time.Time, prov
 	d["code"], d["message"], d["retryAt"] = code, msg, next
 	ev := budget.Event{Type: budget.EvChargeDeclined, Workspace: ch.WorkspaceID, Product: ch.Product, Budget: ch.Budget, At: now, Data: d}
 	set := map[string]any{"state": StateDeclined, "attempts": ch.Attempts, "declines": ch.Declines, "next_at": next,
-		"code": code, "message": msg, "updated_at": now}
+		"reference": Reference(c.client, ch.Key, ch.Declines+1), // the next try's; the event has this one's
+		"code":      code, "message": msg, "updated_at": now}
 	if provider != "" {
 		set["provider"] = provider
 	}

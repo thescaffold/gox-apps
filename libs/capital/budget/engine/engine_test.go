@@ -97,7 +97,10 @@ func fixture(t *testing.T) (*Engine, *clock) {
 	if err := (&migrations.CreateCapitalBudgets{}).Run(q); err != nil {
 		t.Fatal(err)
 	}
-	for _, tbl := range []string{"Subscriptions", "Accounts", "Ledger", "Invoices", "Events"} {
+	if err := (&migrations.AddCapitalBudgetCharges{}).Run(q); err != nil { // MoveToFree voids charges
+		t.Fatal(err)
+	}
+	for _, tbl := range []string{"Subscriptions", "Accounts", "Ledger", "Invoices", "Events", "Charges"} {
 		if err := db.Exec(fmt.Sprintf(`TRUNCATE "CapitalBudget%s"`, tbl)).Error; err != nil {
 			t.Fatal(err)
 		}

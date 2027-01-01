@@ -440,10 +440,77 @@ func TestSweepAndOddPayments(t *testing.T) {
 		t.Fatalf("dollars into a naira wallet: %s", f.State)
 	}
 	r.holds("dollars held", naira(4_000))
+	other, err := r.svc.Start(r.ctx, ws, prod, "u1", "a@b.c", naira(5_000))
+	r.must(err)
+	r.pay.pay(other.Reference, 5_000, "NGN")
+	r.pay.taken[other.Reference].Product = "another"
+	f, err = r.svc.Confirm(r.ctx, ws, other.Reference)
+	r.must(err)
+	if f.State != wallet.FundingHeld {
+		t.Fatalf("another product's payment: %s", f.State)
+	}
+	r.holds("another product's held", naira(4_000))
 	for _, bad := range []int64{0, -naira(500), naira(50), naira(500) + 1} {
 		if _, err := r.svc.Start(r.ctx, ws, prod, "u1", "a@b.c", bad); !errors.Is(err, wallet.ErrAmount) {
 			t.Fatalf("an amount of %d: %v", bad, err)
 		}
+	}
+}
+
+// Nothing but the sweep hears of a late transfer, so on the first day it asks every half hour.
+func TestSweepAsksOftenOnTheFirstDay(t *testing.T) {
+	r := setup(t, date(12, 21, 0))
+	f, err := r.svc.Start(r.ctx, ws, prod, "u1", "a@b.c", naira(5_000))
+	r.must(err)
+	end := r.now().Add(20 * time.Hour)
+	for r.now().Before(end) {
+		r.at(r.now().Add(time.Minute))
+		_, err := r.svc.Sweep(r.ctx, 10)
+		r.must(err)
+	}
+	r.pay.pay(f.Reference, 5_000, "NGN")
+	r.at(r.now().Add(31 * time.Minute))
+	n, err := r.svc.Sweep(r.ctx, 10)
+	r.must(err)
+	if n != 1 {
+		t.Fatalf("a transfer 20 hours later was not seen within half an hour")
+	}
+}
+
+// opener is Paystack opening payments from the server.
+type opener struct {
+	*psk
+	opened []payment.OpenInput
+}
+
+func (o *opener) Open(in payment.OpenInput) (string, error) {
+	if o.down {
+		return "", &payment.ProviderError{Provider: "paystack", Op: "init"}
+	}
+	o.opened = append(o.opened, in)
+	return "ac_1", nil
+}
+
+func TestOpenFromTheServer(t *testing.T) {
+	r := setup(t, date(12, 21, 0))
+	set, err := r.svc.Start(r.ctx, ws, prod, "u1", "a@b.c", naira(5_000))
+	r.must(err)
+	r.must(r.svc.Open(r.ctx, ws, "u1", set)) // a provider that can't: the browser opens it as before
+	if set.AccessCode != "" {
+		t.Fatalf("access code %q", set.AccessCode)
+	}
+	o := &opener{psk: r.pay}
+	svc := wallet.New(r.db, r.eng, "envelope", wallet.Rail{Provider: o, Currencies: []string{"NGN"}, Min: 100_00})
+	r.must(svc.Open(r.ctx, ws, "u1", set))
+	if set.AccessCode != "ac_1" || len(o.opened) != 1 {
+		t.Fatalf("access code %q, opened %+v", set.AccessCode, o.opened)
+	}
+	if in := o.opened[0]; in.Reference != set.Reference || in.Product != "envelope" || in.Amount != 5_000_00 || in.Currency != "NGN" || in.WorkspaceID != ws {
+		t.Fatalf("opened %+v", in)
+	}
+	r.pay.down = true
+	if err := svc.Open(r.ctx, ws, "u1", set); !errors.Is(err, wallet.ErrUnavailable) {
+		t.Fatalf("no answer: %v", err)
 	}
 }
 

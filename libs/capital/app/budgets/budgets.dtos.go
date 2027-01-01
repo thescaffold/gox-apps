@@ -100,6 +100,8 @@ type CardStartDto struct {
 	Currency string            `json:"currency"`
 	Email    string            `json:"email"`
 	Name     string            `json:"name"`
+	// Resume: the browser can go on with a check the server opened (CardSetup.AccessCode).
+	Resume bool `json:"resume"`
 }
 
 // CardConfirmDto finishes the card check of Reference.

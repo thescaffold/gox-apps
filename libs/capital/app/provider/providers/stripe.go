@@ -68,6 +68,7 @@ func (s *Stripe) Init(firstName, lastName, email, userID, clientID, workspaceID 
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("metadata[userId]", userID)
 	form.Set("metadata[clientId]", clientID)
+	form.Set("metadata["+capitalpayment.MetaProduct+"]", orStr(capitalpayment.ProductTag(clientID), clientID))
 	form.Set("metadata[workspaceId]", workspaceID)
 	resp, err := s.must("init", "POST", "/v1/checkout/sessions", form)
 	if err != nil {
@@ -117,7 +118,8 @@ func (s *Stripe) checkSession(customerID, userID, clientID, workspaceID, currenc
 	form.Set("currency", strings.ToLower(currency))
 	form.Set("payment_method_types[0]", "card")
 	form.Set("setup_intent_data[description]", strings.TrimSpace(strings.ToLower(fmt.Sprintf("%s %s card check", s.groupName, s.appName))))
-	for k, v := range map[string]string{"userId": userID, "clientId": clientID, "workspaceId": workspaceID} {
+	for k, v := range map[string]string{"userId": userID, "clientId": clientID, "workspaceId": workspaceID,
+		capitalpayment.MetaProduct: orStr(capitalpayment.ProductTag(clientID), clientID)} {
 		form.Set("metadata["+k+"]", v)
 		form.Set("setup_intent_data[metadata]["+k+"]", v)
 	}
@@ -310,12 +312,7 @@ func (s *Stripe) Charge(provider *capitalprovider.Provider, userID, clientID, wo
 	if provider == nil {
 		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "No card to charge", Code: capitalpayment.CodeInvalidRequest}, nil
 	}
-	customerID := ""
-	if provider.Meta != nil {
-		var meta map[string]any
-		_ = json.Unmarshal(provider.Meta, &meta)
-		customerID, _ = meta["customerId"].(string)
-	}
+	customerID := customerOf(provider)
 	form := url.Values{}
 	form.Set("amount", fmt.Sprintf("%d", int(amount)))
 	form.Set("currency", provider.Currency)
@@ -326,6 +323,7 @@ func (s *Stripe) Charge(provider *capitalprovider.Provider, userID, clientID, wo
 	form.Set("confirm", "true")
 	form.Set("metadata[userId]", userID)
 	form.Set("metadata[clientId]", clientID)
+	form.Set("metadata["+capitalpayment.MetaProduct+"]", orStr(capitalpayment.ProductTag(clientID), clientID))
 	form.Set("metadata[workspaceId]", workspaceID)
 	form.Set("metadata[reference]", reference)
 	resp, refused, err := s.do("charge", "POST", "/v1/payment_intents", form, chargeKey(reference, deref(provider.Token)))
@@ -335,15 +333,62 @@ func (s *Stripe) Charge(provider *capitalprovider.Provider, userID, clientID, wo
 	if refused != nil {
 		return refused.response(""), nil
 	}
+	return stripeOutcome(resp, reference, amount), nil
+}
+
+// Settled reads what became of the charge of reference, among the payments of card's customer;
+// (nil, nil) when Stripe has none. An Idempotency-Key answers a repeated charge for a day only, and
+// not at all for another card, so a charge that may have been taken is read, never sent again.
+func (s *Stripe) Settled(card *capitalprovider.Provider, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	customer := customerOf(card)
+	if customer == "" {
+		return nil, nil // nothing to look it up by: sent again, the Idempotency-Key covers the same card for a day
+	}
+	resp, err := s.must("charge", "GET", "/v1/payment_intents?limit=100&customer="+url.QueryEscape(customer), nil)
+	if err != nil {
+		return nil, err
+	}
+	list, _ := resp["data"].([]any)
+	var found *capitalpayment.ProviderResponse
+	for _, v := range list { // newest first
+		pi, _ := v.(map[string]any)
+		meta, _ := pi["metadata"].(map[string]any)
+		if got, _ := meta["reference"].(string); got != reference {
+			continue
+		}
+		out := stripeOutcome(pi, reference, amount)
+		if out.Status {
+			return out, nil // one that was paid settles it, whatever the others say
+		}
+		if found == nil || out.Code == capitalpayment.CodePending {
+			found = out
+		}
+	}
+	return found, nil
+}
+
+// customerOf is the Stripe customer a saved card is on.
+func customerOf(card *capitalprovider.Provider) string {
+	if card == nil || card.Meta == nil {
+		return ""
+	}
+	var meta map[string]any
+	_ = json.Unmarshal(card.Meta, &meta)
+	id, _ := meta["customerId"].(string)
+	return id
+}
+
+// stripeOutcome reads a PaymentIntent's status.
+func stripeOutcome(resp map[string]any, reference string, amount float64) *capitalpayment.ProviderResponse {
 	status, _ := resp["status"].(string)
 	switch status {
 	case "succeeded":
 		return &capitalpayment.ProviderResponse{
 			Status: true, Title: "Payment", Message: "Provider charge successful",
 			Data: map[string]any{"reference": reference, "amount": amount},
-		}, nil
+		}
 	case "processing":
-		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "The payment is processing; Stripe confirms it later", Code: capitalpayment.CodePending}, nil
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "The payment is processing; Stripe confirms it later", Code: capitalpayment.CodePending}
 	}
 	out := &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "Provider charge failed", Code: status}
 	if last, _ := resp["last_payment_error"].(map[string]any); last != nil {
@@ -352,7 +397,7 @@ func (s *Stripe) Charge(provider *capitalprovider.Provider, userID, clientID, wo
 	} else if status == "requires_action" {
 		out.Message = "The card needs the cardholder to authenticate the payment"
 	}
-	return out, nil
+	return out
 }
 
 func (s *Stripe) findOrCreateCustomer(email, firstName, lastName, userID, clientID, workspaceID string) (string, error) {
@@ -375,6 +420,7 @@ func (s *Stripe) createCustomer(email, firstName, lastName, userID, clientID, wo
 	form.Set("email", email)
 	form.Set("metadata[userId]", userID)
 	form.Set("metadata[clientId]", clientID)
+	form.Set("metadata["+capitalpayment.MetaProduct+"]", orStr(capitalpayment.ProductTag(clientID), clientID))
 	form.Set("metadata[workspaceId]", workspaceID)
 	created, err := s.must("init", "POST", "/v1/customers", form)
 	if err != nil {
@@ -512,6 +558,12 @@ func (s *Stripe) must(op, method, path string, form url.Values) (map[string]any,
 }
 
 var _ capitalpayment.CustomerCardChecker = (*Stripe)(nil)
+
+var (
+	_ capitalpayment.ChargeReader = (*Stripe)(nil)
+	_ capitalpayment.ChargeReader = (*Paystack)(nil)
+	_ capitalpayment.Opener       = (*Paystack)(nil)
+)
 
 func orStr(s, or string) string {
 	if s == "" {

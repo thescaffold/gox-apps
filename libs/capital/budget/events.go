@@ -60,6 +60,10 @@ const (
 	EvWalletReminder = "budget.wallet.reminder"
 	// EvTrialExtended: staff moved a trial's end; Data "trialEnds", "by", "reason".
 	EvTrialExtended = "budget.trial.extended"
+
+	// EvMovedToFree: a halted subscription went on a free band instead of being deleted
+	// (Engine.MoveToFree); Data "from" (the band it had), "band" and "cause".
+	EvMovedToFree = "budget.moved_to_free"
 )
 
 // Charge reasons on EvChargeDue.

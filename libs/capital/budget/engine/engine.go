@@ -1475,3 +1475,99 @@ func (e *Engine) Reinstate(ctx context.Context, ws, product string) error {
 		return nil
 	})
 }
+
+// lastAccount is the newest month's account of ws's band budget, running or not; nil when there
+// is none.
+func (s *state) lastAccount() (*budget.Account, error) {
+	if a := s.accounts[budget.BandBudget]; a != nil {
+		return a, nil
+	}
+	var rows []accountRow
+	if err := s.tx.Where("workspace_id = ? AND product = ? AND budget = ?", s.sub.Workspace, s.sub.Product, budget.BandBudget).Order("period DESC").Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	a := &budget.Account{}
+	return a, json.Unmarshal(rows[0].Data, a)
+}
+
+// Postpone gives ws until at least until to pay (budget.Subscription.Postpone). It also takes
+// back a subscription marked deleted, so the host must not call it for a workspace whose data it
+// has deleted.
+func (e *Engine) Postpone(ctx context.Context, ws, product string, until time.Time) error {
+	return e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		s, err := e.load(tx, ws, product, e.now().UTC())
+		if err != nil {
+			return err
+		}
+		if s.sub.State == budget.StateCancelled {
+			return ErrCancelled
+		}
+		evs, changed := s.sub.Postpone(until, s.now)
+		if !changed {
+			return nil
+		}
+		s.emit(evs...)
+		if s.accounts[budget.BandBudget] == nil { // it halted in an earlier month: open this one
+			band, ok := s.cat.Band(s.sub.BandKey)
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrUnknownBand, s.sub.BandKey)
+			}
+			last, err := s.lastAccount()
+			if err != nil {
+				return err
+			}
+			currency, policy := "", budget.PolicyHalt
+			if last != nil {
+				currency, policy = last.Currency, last.Policy
+			}
+			a, err := budget.Open(s.cat, ws, band, currency, policy, s.sub.State == budget.StateTrial, s.now)
+			if err != nil {
+				return err
+			}
+			s.accounts[budget.BandBudget], s.dirty[budget.BandBudget] = a, true
+		}
+		return s.save()
+	})
+}
+
+// MoveToFree puts a halted ws on a free band at once, for a host that has one and keeps the
+// workspace instead of deleting it: a fresh month on the free band, no add-ons and no seat limit.
+// Charges that were declined, or never tried, are voided. One the provider may still settle is
+// left to the collector.
+func (e *Engine) MoveToFree(ctx context.Context, ws, product, bandKey string) error {
+	return e.do(ctx, ws, product, func(s *state) error {
+		if s.sub.State != budget.StateHalted {
+			return fmt.Errorf("%w: moving to a free band in %s", budget.ErrState, s.sub.State)
+		}
+		band, ok := s.cat.Band(bandKey)
+		if !ok || band.Budget != budget.BandBudget || band.Amount != 0 || band.Custom || band.Composable {
+			return fmt.Errorf("%w: %s", ErrUnknownBand, bandKey)
+		}
+		last, err := s.lastAccount()
+		if err != nil {
+			return err
+		}
+		currency := ""
+		if last != nil {
+			currency = last.Currency
+		}
+		a, err := budget.Open(s.cat, ws, band, currency, budget.PolicyHalt, false, s.now)
+		if err != nil {
+			return err
+		}
+		if err := s.tx.Where("workspace_id = ? AND product = ? AND budget <> ? AND period = ?", ws, product, budget.BandBudget, a.Period).Delete(&accountRow{}).Error; err != nil {
+			return err
+		}
+		if err := s.tx.Exec(`UPDATE "CapitalBudgetCharges" SET "state" = 'void', "code" = 'moved_to_free', "message" = 'the workspace moved to a free band', "next_at" = NULL, "updated_at" = ?
+			WHERE "workspace_id" = ? AND "product" = ? AND ("state" = 'declined' OR ("state" = 'due' AND "attempts" = 0))`, s.now, ws, product).Error; err != nil {
+			return err
+		}
+		from, cause, card := s.sub.BandKey, s.sub.Cause, s.sub.Card
+		s.sub = budget.StartTrial(ws, product, band, s.now) // a free band starts active
+		s.sub.Card = card
+		s.accounts = map[string]*budget.Account{budget.BandBudget: a}
+		s.dirty = map[string]bool{budget.BandBudget: true}
+		s.emit(budget.Event{Type: budget.EvMovedToFree, Workspace: ws, Product: product, At: s.now, Data: map[string]any{"from": from, "band": band.Key, "cause": cause}})
+		return nil
+	})
+}

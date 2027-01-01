@@ -656,3 +656,70 @@ func TestStaffOverride(t *testing.T) {
 		t.Fatalf("cleared: %+v %d", a.Override, a.Amount)
 	}
 }
+
+// A host with no way to take a card postpones: the trial runs on, and one that was already
+// halted or marked deleted, even in an earlier month, is a trial again.
+func TestPostpone(t *testing.T) {
+	e, c := fixture(t)
+	_, err := e.Subscribe(ctx, "ws1", "origine", "o-25", Options{})
+	must(t, err)
+	c.set(dec1.Add(10 * day))
+	must(t, e.Postpone(ctx, "ws1", "origine", dec1.Add(24*day)))
+	c.set(dec1.Add(20 * day))
+	must(t, e.Tick(ctx))
+	s, err := e.Get(ctx, "ws1", "origine")
+	must(t, err)
+	if s.Subscription.State != budget.StateTrial || !s.Subscription.TrialEnds.Equal(dec1.Add(24*day)) {
+		t.Fatalf("postponed trial: %+v", s.Subscription)
+	}
+	c.set(dec1.Add(60 * day))
+	must(t, e.Tick(ctx))
+	if err := e.Record(ctx, "ws1", "origine", "minute", budget.Micro, ""); !errors.Is(err, ErrDeleted) {
+		t.Fatalf("not deleted: %v", err)
+	}
+	must(t, e.Postpone(ctx, "ws1", "origine", dec1.Add(74*day)))
+	s, err = e.Get(ctx, "ws1", "origine")
+	must(t, err)
+	if s.Subscription.State != budget.StateTrial || s.Accounts[budget.BandBudget] == nil {
+		t.Fatalf("revived: %+v", s)
+	}
+	d, err := e.Check(ctx, "ws1", "origine", "minute", budget.Micro)
+	must(t, err)
+	if !d.Allow {
+		t.Fatalf("a revived trial refuses use: %+v", d)
+	}
+}
+
+// A halted workspace goes on the free band at once; one that is not halted does not, nor onto a
+// band that costs anything.
+func TestMoveToFree(t *testing.T) {
+	e, c := fixture(t)
+	_, err := e.Subscribe(ctx, "ws1", "origine", "o-25", Options{})
+	must(t, err)
+	if err := e.MoveToFree(ctx, "ws1", "origine", "o-free"); !errors.Is(err, budget.ErrState) {
+		t.Fatalf("in a trial: %v", err)
+	}
+	c.set(dec1.Add(40 * day)) // halted in the month after the one it subscribed in
+	must(t, e.Tick(ctx))
+	if err := e.MoveToFree(ctx, "ws1", "origine", "o-25"); !errors.Is(err, ErrDeleted) && !errors.Is(err, ErrUnknownBand) {
+		t.Fatalf("to a paid band: %v", err)
+	}
+	_, err = e.Subscribe(ctx, "ws2", "origine", "o-25", Options{})
+	must(t, err)
+	c.set(dec1.Add(55 * day))
+	must(t, e.Tick(ctx))
+	must(t, e.MoveToFree(ctx, "ws2", "origine", "o-free"))
+	s, err := e.Get(ctx, "ws2", "origine")
+	must(t, err)
+	if s.Subscription.State != budget.StateActive || s.Subscription.BandKey != "o-free" || s.Accounts[budget.BandBudget].Amount != 0 {
+		t.Fatalf("on free: %+v", s.Subscription)
+	}
+	if ev := events(t, e, budget.EvMovedToFree); len(ev) != 1 || ev[0]["cause"] != budget.CauseTrialEnded {
+		t.Fatalf("events: %v", ev)
+	}
+	c.set(dec1.Add(120 * day))
+	must(t, e.Tick(ctx))
+	if s, err = e.Get(ctx, "ws2", "origine"); err != nil || s.Subscription.State != budget.StateActive {
+		t.Fatalf("later: %+v %v", s, err)
+	}
+}

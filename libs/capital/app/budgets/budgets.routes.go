@@ -22,6 +22,7 @@ import (
 //	POST   /budget/upgrade                      Upgrade        caller (Manage)
 //	POST   /budget/downgrade                    Downgrade      caller (Manage)
 //	POST   /budget/change                       Change         caller (Manage): band and seats together
+//	PUT    /budget/currency                     SetCurrency    caller (Manage): a trial or a free band, nothing paid yet
 //	PUT    /budget/policy                       SetPolicy      caller (Manage)
 //	POST   /budget/addons                       AddonOn        caller (Manage)
 //	DELETE /budget/addons/:budget               AddonOff       caller (Manage)
@@ -50,6 +51,7 @@ var ROUTES = router.ForRoutes(
 	router.Post("/budget/upgrade", []any{BudgetController{}, "Upgrade"}, coreauth.Caller()...),
 	router.Post("/budget/downgrade", []any{BudgetController{}, "Downgrade"}, coreauth.Caller()...),
 	router.Post("/budget/change", []any{BudgetController{}, "Change"}, coreauth.Caller()...),
+	router.Put("/budget/currency", []any{BudgetController{}, "SetCurrency"}, coreauth.Caller()...),
 	router.Put("/budget/policy", []any{BudgetController{}, "SetPolicy"}, coreauth.Caller()...),
 	router.Post("/budget/addons", []any{BudgetController{}, "AddonOn"}, coreauth.Caller()...),
 	router.Delete("/budget/addons/:budget", []any{BudgetController{}, "AddonOff"}, coreauth.Caller()...),

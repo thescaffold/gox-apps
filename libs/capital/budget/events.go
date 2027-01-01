@@ -64,6 +64,9 @@ const (
 	// EvMovedToFree: a halted subscription went on a free band instead of being deleted
 	// (Engine.MoveToFree); Data "from" (the band it had), "band" and "cause".
 	EvMovedToFree = "budget.moved_to_free"
+	// EvCurrency: a budget nobody had paid for moved to another currency (Engine.SetCurrency);
+	// Data "from", "to" and "band" (the one it has now).
+	EvCurrency = "budget.currency.changed"
 )
 
 // Charge reasons on EvChargeDue.

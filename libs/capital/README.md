@@ -135,6 +135,7 @@ go run github.com/thescaffold/gox-apps/libs/capital/budget/cmd/catalog catalog.j
 | `GET /budget/catalog` | public | items on sale and bands on offer; no costs, no hidden bands |
 | `GET /budget`, `GET /budget/invoices`, `POST /budget/check` | caller | the token's workspace |
 | `POST /budget/subscribe`, `/upgrade`, `/downgrade`, `PUT /budget/policy`, `POST /budget/addons`, `DELETE /budget/addons/:budget`, `PUT /budget/holds` (a pack on or off: `{product, sku, qty}`) | caller + authorizer | billing changes |
+| `PUT /budget/currency` (`{product, currency}`) | caller + authorizer | moves a budget nobody has paid for yet (a trial, a free band) to another currency; `state` (409) once a card, wallet money, an open charge or an add-on ties it to the old one |
 | `GET /budget/card` | caller | the workspace's card (brand, last 4, expiry), or null |
 | `POST /budget/card/start` (`{product, currency?, email?, name?}`), `POST /budget/card/confirm` (`{product, reference}`) | caller + authorizer | save a card: see below |
 | `GET /budget/admin/catalog`, `GET /budget/admin/workspaces/:workspace` | admin | costs, fees, break-even, actual margin; any workspace |

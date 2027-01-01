@@ -167,6 +167,18 @@ func (c *BudgetController) Subscribe(dto *SubscribeDto) types.Output {
 	return response.Created(sub, title, "subscribed")
 }
 
+// SetCurrency moves a budget nobody has paid for yet to another currency (engine.SetCurrency).
+func (c *BudgetController) SetCurrency(dto *CurrencyDto) types.Output {
+	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
+	if out != nil {
+		return out
+	}
+	if err := e.SetCurrency(ctx, dto.NTX.WorkspaceID, prod, dto.Currency); err != nil {
+		return fail(err)
+	}
+	return c.summary(ctx, e, dto.NTX.WorkspaceID, prod, "currency changed")
+}
+
 func (c *BudgetController) Upgrade(dto *BandDto) types.Output {
 	ctx, e, prod, out := c.begin(dto.NTX, dto.Product, Manage)
 	if out != nil {

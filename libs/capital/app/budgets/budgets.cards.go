@@ -385,6 +385,11 @@ func ConfirmCard(ctx context.Context, db *gorm.DB, e *engine.Engine, ntx ntxctx.
 	if !ok {
 		return nil, fmt.Errorf("%w: %s is not set up here", ErrNotConfigured, chk.Provider)
 	}
+	// The budget moved to another currency while the check was open: its card could not be charged
+	// in the new one. What a check took is given back by sweepChecks.
+	if need, err := e.WalletNeed(ctx, ws, prod); err == nil && !strings.EqualFold(need.Currency, chk.Currency) {
+		return nil, fmt.Errorf("%w: the budget is in %s now; start again", ErrCardDeclined, need.Currency)
+	}
 	amount, pcur := float64(chk.Amount), providerCurrency(chk.Provider, chk.Currency)
 	var resp *payment.ProviderResponse
 	if c, ok := cp.Provider.(payment.CardChecker); ok {

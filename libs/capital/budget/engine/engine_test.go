@@ -73,6 +73,7 @@ func catalogs() []*budget.Catalog {
 			{SKU: "credit", Kind: budget.Counted, Unit: "credit", Budget: "assistant", Price: budget.Dollars(0.033), Prices: ngn(46), Halt: budget.BlockNew},
 		},
 		Bands: []budget.Band{
+			{Key: "n-free", Hidden: true, Included: map[string]int64{"minute": budget.Units(50)}},
 			{Key: "n-any", Composable: true, Amount: budget.Dollars(5), Prices: ngn(7000), Step: budget.Dollars(1), StepPrices: ngn(1000), Max: budget.Dollars(1000), MaxPrices: ngn(1_000_000)},
 			{Key: "na-any", Budget: "assistant", Composable: true, Amount: budget.Dollars(5), Prices: ngn(7000), Step: budget.Dollars(1), StepPrices: ngn(1000), Max: budget.Dollars(1000), MaxPrices: ngn(1_000_000)},
 		},

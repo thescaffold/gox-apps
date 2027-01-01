@@ -59,6 +59,13 @@ type PolicyDto struct {
 	Thresholds []int             `json:"thresholds"`
 }
 
+// CurrencyDto moves the budget to Currency ("NGN").
+type CurrencyDto struct {
+	NTX      ntxctx.NTXContext `context:"ntx"`
+	Product  string            `json:"product"`
+	Currency string            `json:"currency"`
+}
+
 // HoldDto sets what the workspace holds of a reserved item (a pack), in whole units.
 type HoldDto struct {
 	NTX     ntxctx.NTXContext `context:"ntx"`

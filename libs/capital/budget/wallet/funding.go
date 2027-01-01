@@ -20,7 +20,7 @@ const (
 	FundingPending  = "pending"  // the provider has it on its way (a transfer)
 	FundingCredited = "credited" // paid, and in the wallet
 	FundingExpired  = "expired"  // nothing came in GiveUp; it is still credited if it ever does
-	FundingHeld     = "held"     // paid in another currency than asked: staff look at it
+	FundingHeld     = "held"     // paid in another currency, or tagged for another product: staff look at it
 )
 
 var (
@@ -73,7 +73,10 @@ type Setup struct {
 	Amount    int64  `json:"amount"`
 	Currency  string `json:"currency"`
 	Email     string `json:"email"`
-	Fake      bool   `json:"fake,omitempty"`
+	// AccessCode is a payment the server opened (Open): the browser goes on with it, and sends the
+	// provider no amount of its own.
+	AccessCode string `json:"accessCode,omitempty"`
+	Fake       bool   `json:"fake,omitempty"`
 }
 
 // Service takes payments into wallets.
@@ -158,6 +161,23 @@ func (s *Service) Start(ctx context.Context, ws, product, user, email string, am
 	return &Setup{Provider: f.Provider, Reference: ref, PublicKey: r.PublicKey, Amount: amount / minor, Currency: f.Currency, Email: email, Fake: r.Fake}, nil
 }
 
+// Open opens the payment of set (Start's answer) with the provider from the server, when the
+// provider can: its amount and the product's tag are then the server's. set gets the access code.
+func (s *Service) Open(ctx context.Context, ws, user string, set *Setup) error {
+	r, ok := s.rail(func(r Rail) bool { return r.Provider.Name() == set.Provider })
+	o, can := r.Provider.(payment.Opener)
+	if !ok || !can {
+		return nil
+	}
+	code, err := o.Open(payment.OpenInput{Reference: set.Reference, Product: s.client, WorkspaceID: ws, UserID: user, Email: set.Email,
+		Amount: set.Amount, Currency: set.Currency})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	set.AccessCode = code
+	return nil
+}
+
 // Confirm asks the provider about the payment of reference and credits what was paid, once: the
 // amount is the provider's, never the browser's or a webhook's. ws, when given, must be the
 // funding's. A payment that isn't there yet is answered with its state, not an error.
@@ -199,6 +219,9 @@ func (s *Service) Confirm(ctx context.Context, ws, reference string) (*Funding, 
 		case got.Paid && !strings.EqualFold(got.Currency, f.Currency):
 			f.State, f.Paid = FundingHeld, got.Amount*minor
 			f.Message = fmt.Sprintf("paid in %s, not %s", strings.ToUpper(got.Currency), f.Currency)
+		case got.Paid && got.Product != "" && !strings.EqualFold(got.Product, s.client):
+			f.State, f.Paid = FundingHeld, got.Amount*minor
+			f.Message = fmt.Sprintf("the payment is tagged for %s, not %s", got.Product, s.client)
 		case got.Paid:
 			f.State, f.Paid, f.Message = FundingCredited, got.Amount*minor, ""
 			if err := s.credit(ctx, tx, f, now); err != nil {
@@ -273,13 +296,14 @@ func (s *Service) Fundings(ctx context.Context, ws, product string) ([]Funding, 
 
 // Sweep asks the provider about up to limit payments nobody finished: a browser closed before it
 // confirmed, a webhook that never came. Each is asked less often the longer it is quiet, at
-// least 10 minutes and at most 6 hours apart. It returns how many were credited.
+// least 10 minutes apart, and at most half an hour on its first day and 6 hours after. It returns
+// how many were credited.
 func (s *Service) Sweep(ctx context.Context, limit int) (int, error) {
 	now := s.now().UTC()
 	var refs []string
 	err := s.db.WithContext(ctx).Raw(`UPDATE "CapitalBudgetWalletFundings" SET "updated_at" = @now WHERE "reference" IN (
 		SELECT "reference" FROM "CapitalBudgetWalletFundings" WHERE "state" IN ('open', 'pending')
-			AND "updated_at" + LEAST(GREATEST(interval '10 minutes', "updated_at" - "created_at"), interval '6 hours') <= @now
+			AND "updated_at" + LEAST(GREATEST(interval '10 minutes', "updated_at" - "created_at"), CASE WHEN "updated_at" - "created_at" < interval '1 day' THEN interval '30 minutes' ELSE interval '6 hours' END) <= @now
 		ORDER BY "updated_at" LIMIT @limit FOR UPDATE SKIP LOCKED) RETURNING "reference"`,
 		map[string]any{"now": now, "limit": limit}).Scan(&refs).Error
 	if err != nil {

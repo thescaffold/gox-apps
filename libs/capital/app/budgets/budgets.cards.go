@@ -151,6 +151,7 @@ const (
 	CheckSaved         = "saved"
 	CheckRefundPending = "refund_pending" // saved, but giving back what the check took failed
 	CheckRefunded      = "refunded"
+	CheckExpired       = "expired" // nobody paid it
 )
 
 // CardCheck is a card check a workspace opened.
@@ -176,7 +177,9 @@ type CardSetup struct {
 	Provider  string `json:"provider"`
 	Reference string `json:"reference"`
 	Secret    string `json:"secret,omitempty"`
-	PublicKey string `json:"publicKey,omitempty"`
+	// AccessCode is a check the server opened with the provider: the browser goes on with it.
+	AccessCode string `json:"accessCode,omitempty"`
+	PublicKey  string `json:"publicKey,omitempty"`
 	// Check is payment.CheckSetup (nothing taken) or payment.CheckRefund (Amount taken and given back).
 	Check    string `json:"check,omitempty"`
 	Amount   int64  `json:"amount,omitempty"`
@@ -347,6 +350,14 @@ func StartCard(ctx context.Context, db *gorm.DB, e *engine.Engine, ntx ntxctx.NT
 	if err := db.WithContext(ctx).Create(&row).Error; err != nil {
 		return nil, err
 	}
+	if o, ok := cp.Provider.(payment.Opener); ok && in.Resume && setup.Amount > 0 {
+		code, err := o.Open(payment.OpenInput{Reference: setup.Reference, Product: client, WorkspaceID: ws, UserID: ntx.UserID, Email: email,
+			Amount: setup.Amount, Currency: pcur, Channels: []string{"card"}})
+		if err != nil {
+			return nil, unavailable(err)
+		}
+		setup.AccessCode = code
+	}
 	return setup, nil
 }
 
@@ -364,7 +375,11 @@ func ConfirmCard(ctx context.Context, db *gorm.DB, e *engine.Engine, ntx ntxctx.
 		return nil, err
 	}
 	if chk.State != CheckOpen {
-		return ShowCard(ctx, db, ws)
+		v, err := ShowCard(ctx, db, ws)
+		if err == nil && v == nil { // confirmed too late: what it took is given back (sweepChecks)
+			return nil, fmt.Errorf("%w: this card check has ended and anything it took is given back; start again", ErrCardDeclined)
+		}
+		return v, err
 	}
 	cp, client, ok := cardProviderNamed(chk.Provider)
 	if !ok {
@@ -521,9 +536,67 @@ func ShowCard(ctx context.Context, db *gorm.DB, ws string) (*CardView, error) {
 	return v, nil
 }
 
-// RetryRefunds gives back what card checks took when giving it back failed at the time. The
-// collect run calls it; it returns how many were given back.
+// How long a check that takes money waits for its owner to confirm it before the provider is asked
+// about it, and how long until one nobody paid is let go.
+const (
+	checkWait   = time.Hour
+	checkGiveUp = 7 * 24 * time.Hour
+)
+
+// sweepChecks finds checks that took money and were never confirmed (the page was closed): the
+// money is then owed back. Each is asked about less often the longer it is quiet.
+func sweepChecks(ctx context.Context, db *gorm.DB, limit int) error {
+	now := clock().UTC()
+	var rows []CardCheck
+	err := db.WithContext(ctx).Raw(`UPDATE "CapitalBudgetCardChecks" SET "updated_at" = @now WHERE "reference" IN (
+		SELECT "reference" FROM "CapitalBudgetCardChecks" WHERE "state" = @open AND "amount" > 0 AND "created_at" <= @due
+			AND ("updated_at" = "created_at" OR "updated_at" + LEAST("updated_at" - "created_at", interval '6 hours') <= @now)
+		ORDER BY "updated_at" LIMIT @limit FOR UPDATE SKIP LOCKED) RETURNING *`,
+		map[string]any{"now": now, "open": CheckOpen, "due": now.Add(-checkWait), "limit": limit}).Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, r := range rows {
+		cp, _, ok := cardProviderNamed(r.Provider)
+		if !ok {
+			continue
+		}
+		p, ok := cp.Provider.(payment.PaymentReader)
+		if !ok {
+			continue
+		}
+		got, err := p.Paid(r.Reference)
+		set := map[string]any{}
+		switch {
+		case err != nil || got == nil:
+			errs = append(errs, fmt.Errorf("card check %s: %w", r.Reference, errors.Join(err, ErrProviderUnavailable)))
+			continue
+		case got.Paid:
+			set["state"], set["message"] = CheckRefundPending, "paid, but never confirmed"
+		case !got.Pending && now.Sub(r.CreatedAt) >= checkGiveUp:
+			set["state"] = CheckExpired
+		default:
+			continue
+		}
+		// still open: its owner may have confirmed it meanwhile, which gives it back too
+		if err := db.WithContext(ctx).Model(&CardCheck{}).Where(`"reference" = ? AND "state" = ?`, r.Reference, CheckOpen).Updates(set).Error; err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// RetryRefunds gives back what card checks took: when giving it back failed at the time, and when
+// the check was paid but never confirmed. The collect run calls it; it returns how many were given
+// back.
 func RetryRefunds(ctx context.Context, db *gorm.DB, limit int) (int, error) {
+	swept := sweepChecks(ctx, db, limit)
+	done, err := giveBack(ctx, db, limit)
+	return done, errors.Join(swept, err)
+}
+
+func giveBack(ctx context.Context, db *gorm.DB, limit int) (int, error) {
 	var rows []CardCheck
 	if err := db.WithContext(ctx).Where(`"state" = ?`, CheckRefundPending).Order(`"updated_at"`).Limit(limit).Find(&rows).Error; err != nil {
 		return 0, err

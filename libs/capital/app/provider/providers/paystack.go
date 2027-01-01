@@ -18,7 +18,6 @@ import (
 
 	capitalpayment "github.com/thescaffold/gox-apps/libs/capital/app/payment"
 	capitalprovider "github.com/thescaffold/gox-apps/libs/capital/app/provider"
-	"github.com/thescaffold/gox-packages/libs/core/utils"
 )
 
 // Paystack mirrors ntx-apps/libs/capital/src/api/provider/providers/paystack/paystack.service.ts.
@@ -47,14 +46,14 @@ func (p *Paystack) Name() string { return "paystack" }
 // Init mirrors TS — returns a Paystack-prefixed reference for the
 // client-side checkout (no server-side initialise call required).
 func (p *Paystack) Init(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
-	return map[string]any{"reference": utils.Reference("PSK", 36)}, nil
+	return map[string]any{"reference": capitalpayment.NewReference(clientID, capitalpayment.KindPay, "PSK")}, nil
 }
 
 // InitCheck opens a card check. Paystack saves a card only with a charge, so
 // the browser charges amount (Paystack's smallest charge in currency) and
 // VerifyCheck refunds it.
 func (p *Paystack) InitCheck(firstName, lastName, email, userID, clientID, workspaceID string, amount float64, currency string) (map[string]any, error) {
-	return map[string]any{"reference": utils.Reference("PSK", 36), "check": capitalpayment.CheckRefund}, nil
+	return map[string]any{"reference": capitalpayment.NewReference(clientID, capitalpayment.KindCheck, "PSK"), "check": capitalpayment.CheckRefund}, nil
 }
 
 // VerifyCheck verifies the card check of reference as Verify does, then
@@ -139,6 +138,9 @@ func (p *Paystack) Verify(userID, clientID, workspaceID, reference string, amoun
 		msg, _ := data["gateway_response"].(string)
 		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: orStr(msg, "Payment verification was not successful"), Code: status}, nil
 	}
+	if other := foreignTo(clientID, data); other != "" {
+		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "The payment is for another product (" + other + ")"}, nil
+	}
 	if gotAmount < amount {
 		return &capitalpayment.ProviderResponse{Status: false, Title: "Payment", Message: "The amount paid is less than the expected amount"}, nil
 	}
@@ -194,6 +196,7 @@ func (p *Paystack) Paid(reference string) (*capitalpayment.Taken, error) {
 	out.Currency, _ = data["currency"].(string)
 	out.Channel, _ = data["channel"].(string)
 	out.Message, _ = data["gateway_response"].(string)
+	out.Product, _ = paystackMeta(data)[capitalpayment.MetaProduct].(string)
 	switch status {
 	case "success":
 		if out.Amount <= 0 || out.Currency == "" {
@@ -222,6 +225,9 @@ func (p *Paystack) Charge(provider *capitalprovider.Provider, userID, clientID, 
 		"currency":           provider.Currency,
 		"reference":          reference,
 	}
+	// this call takes its custom data as a string of JSON (Open's takes an object)
+	meta, _ := json.Marshal(paystackTag(clientID, workspaceID, userID))
+	body["metadata"] = string(meta)
 	resp, refused, err := p.do("charge", "POST", "/transaction/charge_authorization", body)
 	if err != nil {
 		return nil, err
@@ -242,6 +248,77 @@ func (p *Paystack) Charge(provider *capitalprovider.Provider, userID, clientID, 
 	return paystackOutcome(data, reference, amount), nil
 }
 
+// Open opens a payment the browser goes on with by its access code (Paystack's popup:
+// resumeTransaction). The amount and the product's tag are then the server's, not the browser's.
+func (p *Paystack) Open(in capitalpayment.OpenInput) (string, error) {
+	body := map[string]any{"email": in.Email, "amount": in.Amount, "currency": strings.ToUpper(in.Currency), "reference": in.Reference,
+		"metadata": paystackTag(in.Product, in.WorkspaceID, in.UserID)}
+	if len(in.Channels) > 0 {
+		body["channels"] = in.Channels
+	}
+	resp, refused, err := p.do("init", "POST", "/transaction/initialize", body)
+	if err != nil {
+		return "", err
+	}
+	if refused != nil {
+		return "", &capitalpayment.ProviderError{Provider: "paystack", Op: "init", StatusCode: refused.StatusCode, Code: refused.Code, Message: refused.Message}
+	}
+	data, _ := resp["data"].(map[string]any)
+	code, _ := data["access_code"].(string)
+	if got, _ := data["reference"].(string); code == "" || got != in.Reference {
+		return "", &capitalpayment.ProviderError{Provider: "paystack", Op: "init", StatusCode: http.StatusOK, Message: "no access code for this reference in the answer"}
+	}
+	return code, nil
+}
+
+// Settled reads what became of the charge of reference; (nil, nil) when Paystack never got it.
+func (p *Paystack) Settled(_ *capitalprovider.Provider, reference string, amount float64, currency string) (*capitalpayment.ProviderResponse, error) {
+	resp, refused, err := p.do("charge", "GET", "/transaction/verify/"+url.PathEscape(reference), nil)
+	if err != nil {
+		return nil, err
+	}
+	if refused != nil {
+		if refused.StatusCode == http.StatusNotFound || refused.Code == "transaction_not_found" || strings.Contains(strings.ToLower(refused.Message), "not found") {
+			return nil, nil
+		}
+		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: refused.StatusCode, Code: refused.Code, Message: refused.Message}
+	}
+	return paystackSettled(resp, reference, amount)
+}
+
+// paystackTag is a payment's custom data: whose it is, and the product again under custom_fields,
+// which Paystack's dashboard shows.
+func paystackTag(client, workspaceID, userID string) map[string]any {
+	product := orStr(capitalpayment.ProductTag(client), client)
+	return map[string]any{
+		capitalpayment.MetaProduct: product, "workspaceId": workspaceID, "userId": userID,
+		"custom_fields": []map[string]any{{"display_name": "Product", "variable_name": capitalpayment.MetaProduct, "value": product}},
+	}
+}
+
+// paystackMeta is a transaction's custom data: Paystack gives it back as an object or as the
+// string of JSON it was sent.
+func paystackMeta(data map[string]any) map[string]any {
+	switch m := data["metadata"].(type) {
+	case map[string]any:
+		return m
+	case string:
+		var out map[string]any
+		_ = json.Unmarshal([]byte(m), &out)
+		return out
+	}
+	return nil
+}
+
+// foreignTo is the product a transaction is tagged with when that is not client, else "".
+func foreignTo(client string, data map[string]any) string {
+	got, _ := paystackMeta(data)[capitalpayment.MetaProduct].(string)
+	if got == "" || strings.EqualFold(got, client) {
+		return ""
+	}
+	return got
+}
+
 // duplicateReference: Paystack's refusal of a reference it has seen
 // ("Duplicate Transaction Reference").
 func duplicateReference(msg string) bool {
@@ -259,6 +336,11 @@ func (p *Paystack) outcomeOf(reference string, amount float64) (*capitalpayment.
 		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: refused.StatusCode, Code: refused.Code,
 			Message: "the reference was used before, and its transaction could not be read: " + refused.Message}
 	}
+	return paystackSettled(resp, reference, amount)
+}
+
+// paystackSettled is the outcome of the transaction a verify answered with.
+func paystackSettled(resp map[string]any, reference string, amount float64) (*capitalpayment.ProviderResponse, error) {
 	data, _ := resp["data"].(map[string]any)
 	if data == nil {
 		return nil, &capitalpayment.ProviderError{Provider: "paystack", Op: "charge", StatusCode: http.StatusOK, Message: "the reference was used before, and its transaction could not be read"}

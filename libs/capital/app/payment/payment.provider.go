@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	capitalprovider "github.com/thescaffold/gox-apps/libs/capital/app/provider"
 )
 
 // What a provider's answer means (Verify, Charge, Refund):
@@ -120,6 +122,8 @@ type Taken struct {
 	Currency string
 	Channel  string // card, bank_transfer, ussd, …
 	Message  string
+	// Product is the product the payment is tagged with (Tag); "" when it carries none.
+	Product string
 }
 
 // PaymentReader is a Provider that says what was paid under a reference, whatever it was paid
@@ -128,6 +132,31 @@ type PaymentReader interface {
 	Provider
 	// Paid reads the payment of reference. An error is no answer (a *ProviderError): ask again.
 	Paid(reference string) (*Taken, error)
+}
+
+// ChargeReader is a Provider that says what became of a charge it may have taken, without charging
+// again: after an answer was lost, or while a charge is settling.
+type ChargeReader interface {
+	Provider
+	// Settled answers as Charge would for the charge of reference, made on a card of card's
+	// customer. (nil, nil): the provider has no such charge, so it may be made. An error is no
+	// answer: ask again.
+	Settled(card *capitalprovider.Provider, reference string, amount float64, currency string) (*ProviderResponse, error)
+}
+
+// OpenInput is a payment to open with the provider from the server.
+type OpenInput struct {
+	Reference, Product, WorkspaceID, UserID, Email string
+	Amount                                         int64 // the provider's smallest unit of Currency
+	Currency                                       string
+	Channels                                       []string // none: all the account can take
+}
+
+// Opener is a Provider whose browser payments can be opened by the server, which fixes the amount
+// and the product's tag; the browser goes on with the access code it answers.
+type Opener interface {
+	Provider
+	Open(in OpenInput) (accessCode string, err error)
 }
 
 // Refunder is a Provider that gives back a payment.

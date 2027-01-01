@@ -70,6 +70,14 @@ Flutterwave still answers every failure as `Status: false` with a nil error.
 
 **One customer per workspace** (`payment.CustomerCardChecker`, Stripe and the Fake): `InitCheck` finds the Stripe customer by billing email, so two workspaces with one email share a customer and its cards. `InitCheckFor(customer, …)` takes the customer id the host keeps for the workspace; with `""` (or a customer Stripe no longer has) it creates one for the workspace and never looks one up by email. The answer's `"customer"` names it: store it and pass it to the next check.
 
+**Which product a payment is for.** Several products may share one account at a provider, so a payment says whose it is, by the client name the host gives (`SetCardProviders("envelope", …)`, `collect.New(…, "envelope", …)`, `wallet.New(…, "envelope", …)`):
+- **Custom data:** `product` in Stripe's `metadata` and Paystack's `metadata` (also under `custom_fields`, which Paystack's dashboard shows).
+- **Reference:** `<product>-<kind>-<id>`, with kind `bud` (a budget charge; also `-<try>`), `chk` (a card check) or `pay` (a payment the browser makes). Paystack's transaction list can't be filtered by custom data, so this is how to find a product's payments there. A client that isn't a name (an id) keeps the old references.
+- **Checked:** a Paystack payment tagged for another product saves no card, and is held for staff instead of credited to a wallet.
+- **Opened by the server** (`payment.Opener`, Paystack): with `"resume": true` in `POST /budget/card/start` or `/budget/wallet/fund`, the answer has an `accessCode` for Paystack's popup (`resumeTransaction`), and the amount and tag are the server's. Without it the browser opens the payment under the reference, as before, and it carries no custom data.
+
+**No webhook is needed.** Every outcome is read from the provider: the collector reads unsettled charges, the wallet's `Sweep` reads payments nobody confirmed (every half hour at most on their first day), and `budgets.RetryRefunds` finds card checks that were paid and never confirmed. A host may still use webhooks to ask sooner.
+
 **Webhooks:** `providers.VerifyStripeSignature(header, body, secret, tolerance)` (the `Stripe-Signature` header, the endpoint's whsec_ secret) and `providers.VerifyPaystackSignature(header, body, secret)` (`X-Paystack-Signature`, the secret key) check a webhook's raw body. `SignStripe` and `SignPaystack` make the headers for tests.
 
 **Fakes:** `providers.NewFake(name)` is an in-memory provider for development and tests: no keys, nothing charged. A card email containing `+decline` is declined; `+unreachable` gives a `ProviderError`.
@@ -144,7 +152,8 @@ The host, before it boots:
 - **Outcomes:**
   - A paid charge resumes a workspace in grace, once nothing it owes is still declined.
   - A decline starts the grace. It is tried again 1, 3, 5 and 7 days later, then every 2 days until the workspace is deleted, when the charge becomes void.
-  - No answer, or a pending charge, is asked again later under the same reference, so the card is charged once.
+  - No answer, or a pending charge, is asked about again later. A provider that can say what became of it (`payment.ChargeReader`: Stripe, Paystack) is asked that, and the charge is sent again, under the same reference, only when it never arrived. So the card is charged once, even if the customer changes it meanwhile.
+  - After a decline the next try has a new reference (`…-2`, `…-3`): Paystack answers a used one with its first outcome.
 - **Cards:** `Cards` finds the workspace's card. `AccountCards` uses capital's saved cards; Origine supplies its own.
 - **Events:** `budget.charge.paid`, `budget.charge.declined` and `budget.charge.void`, for the product's emails.
 - **Routes:** `GET /budget/charges` (caller) and `POST /budget/internal/collect` (a cron job, every minute or so). The internal card hook also makes unpaid charges due again.
@@ -155,7 +164,7 @@ The host, before it boots:
 - **Start:** `POST /budget/card/start` opens a card check that keeps no money, with the provider that takes the workspace's currency: Stripe Checkout in setup mode, or Paystack's ₦100 charge, given back on confirm. It answers with the reference, Stripe's client secret, the publishable key, `check` (`setup` or `refund`) and the amount. The check is opened on the workspace's own provider customer, so two workspaces with one billing email never share cards.
 - **Step-up:** `budgets.SetStepUp(fn)` makes a card check ask the host first whether the caller has just confirmed it is them (a fresh MFA code; the token comes in the `X-Step-Up` header). The hook returns nil, `budgets.ErrStepUpRequired` (answered `403 step_up_required`), `budgets.ErrStepUpTOTPRequired` (`403 step_up_totp_required`), or another error (`503 step_up_unavailable`). Without it no step-up is asked. In the browser, provide `BUDGET_STEP_UP` (`{ confirm({purpose, totp}) → token | null }`): the card asks for it only when the server refuses, and sends the check again with the token.
 - **Confirm:** after the provider's page, `POST /budget/card/confirm` verifies the check (only the workspace that opened it may), saves the card as the workspace's primary card where `AccountCards` finds it, converts a trial (`Engine.AddCard`) and tries unpaid charges again. A decline is `402 card_declined`; no answer from the provider is `503 provider_unavailable` (try again). Confirming twice gives the card again.
-- **Refunds:** if giving back a Paystack check fails, the card is still saved; the collect run tries the refund again.
+- **Refunds:** if giving back a Paystack check fails, the card is still saved; the collect run tries the refund again. A check that was paid but not confirmed within an hour is given back too, and saves no card. A host that doesn't serve `/budget/internal/collect` calls `budgets.RetryRefunds` on a timer.
 
 Errors come back with stable codes: `card_required` (402), `no_subscription` (404), `subscribed` (409), `state` (409), `deleted` (410), `invalid` (400), `not_configured` (503).
 

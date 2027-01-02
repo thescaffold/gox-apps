@@ -56,6 +56,7 @@ app.AppModule{}
 | `STR_BASE_URL` | Stripe | the API, default `https://api.stripe.com` (tests point it at a stand-in) |
 | `PSK_SECRET_KEY` | Paystack | the secret key; it also signs Paystack's webhooks |
 | `PSK_BASE_URL` | Paystack | the API, default `https://api.paystack.co` |
+| `PAYMENTS_ROUTES` | `providers.MerchantsFromEnv` | the provider of one-off payments by currency, default `NGN:paystack,*:stripe` |
 | `FLW_SECRET_KEY`, `FLW_BASE_URL` | Flutterwave | the secret key and API |
 
 **What an answer means** (Stripe and Paystack; see `app/payment/payment.provider.go`):
@@ -81,6 +82,16 @@ Flutterwave still answers every failure as `Status: false` with a nil error.
 **Webhooks:** `providers.VerifyStripeSignature(header, body, secret, tolerance)` (the `Stripe-Signature` header, the endpoint's whsec_ secret) and `providers.VerifyPaystackSignature(header, body, secret)` (`X-Paystack-Signature`, the secret key) check a webhook's raw body. `SignStripe` and `SignPaystack` make the headers for tests.
 
 **Fakes:** `providers.NewFake(name)` is an in-memory provider for development and tests: no keys, nothing charged. A card email containing `+decline` is declined; `+unreachable` gives a `ProviderError`.
+
+**One-off payments, for the host or for a merchant it serves** (`payment.Merchant`, `payment.MerchantAccounts`; Paystack, Stripe and a stand-in). For a host that sells something, or whose customers do (a marketplace, schools, shops). Nothing of it runs unless a host calls it.
+- **Provider by currency:** `providers.MerchantsFromEnv()` reads `PAYMENTS_ROUTES` (`NGN:paystack,*:stripe` by default) and the keys above; `merchants.For("NGN")` is the provider. `PAYMENTS_FAKE=1` gives stand-ins. Card checks and budgets do not read the routes.
+- **Opened by the server:** `OpenPurchase` fixes the amount, the tag and the split, and answers an access code for Paystack's popup or a client secret for Stripe.js. Write the payment down with its reference first: a lost answer is then found again.
+- **Asked, not told:** `ReadPurchase` says what was paid, and `Purchased.PaidFor(purchase)` whether that settles it: paid, in full, in its currency, under its reference, to its account, and with the product's own tag. In an account several products share, a payment with another tag, or none, is never taken for yours.
+- **Straight to the merchant:** with `Purchase.Account` the money goes to a Paystack subaccount (flat split: `Fee` is what the host keeps, and the subaccount bears Paystack's fee) or to a connected Stripe Express account (a direct charge: `Fee` is the application fee). The browser then needs `Stripe(publicKey, {stripeAccount: account})`.
+- **Accounts:** `CreateAccount`, `UpdateAccount` and `ReadAccount` (whose `Ready` is asked from the provider: sell nothing to an account that isn't), `AccountLink` for Stripe's own onboarding pages, `Banks` and `ResolveBank` for Paystack.
+- **Refunds:** `RefundPurchase`, in full or in part, under a reference of your own, so that one whose answer was lost is not made twice. It is `done` only when the provider says so (`ReadRefund`). `ReturnFee` gives the merchant the host's fee back in proportion (Stripe).
+
+**A workspace's own codes** (package `voucher`, over the voucher tables): percent or fixed, for some items, between two days, at most so many uses in all and for each buyer. `Hold` keeps a use in the transaction of the buyer's order with the code's row locked, so limits hold under many buyers at once; `Spend` and `Release` end it. The voucher routes do not show or take these codes.
 
 ## Budgets (`budget/`)
 

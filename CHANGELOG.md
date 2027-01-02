@@ -5,6 +5,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## identity v0.0.39 — a workspace's own sign-in; usernames and PINs; stricter single sign-on
+
+**What changes for every host** (the rest is off until a host turns it on):
+
+- **Required single sign-on:** it can be required only after a sign-in that worked with the settings being saved, not with older ones, and it is asked again when those settings change. Nobody leaves the rule by changing their address from another client's session. While the provider is down, `PUT /sso/connection` with `enforceOnly` stops requiring it.
+- **Owners:** two owners cannot remove each other at the same moment and leave a workspace without one.
+- **Invitations:** joining from one signs a new person in even when the workspace asks for a second factor first, and says so (`gated`).
+- **Closing an account** that has only a phone number asks for that number.
+- **Migrations:** new tables for hand-overs, second-factor resets, phones and usernames; roles over a unit; an address is unique only where there is one. They run by themselves.
+
+New, by host choice:
+
+- **Sign-in per workspace (`pkg/entry`):** each workspace can have its own sign-in address; required single sign-on shuts the workspace and not the account; a sign-in can be handed over to a workspace's own domain (`/handoff`); one sign-in for all of a person's workspaces (`Rules.Across`), where signing out ends all of it.
+- **Usernames and PINs (`pkg/username`):** for people with no email address, given out by their workspace.
+- **Phones (`pkg/phone`):** numbers people have proven, and codes by SMS that sign in only those (`Rules.ProvenPhones`).
+- **Second factor:** required of a workspace's admins only; security keys across a host's addresses (`mfa.SetKeys`); a host's own recovery (`mfa.Reset`).
+- **Organisation:** roles over a unit and everything beneath it, host-defined unit kinds and built-in roles (`org.SetRules`); invitations that carry roles; `org.SetReader`, `org.AddMemberInTx`, `org.PurgeActivity`, `invitation.CheckRoom`.
+- **Provisioning:** `IDENTITY_SELF_SERVICE_WORKSPACES=false` stops sign-up and members making workspaces (default unchanged); `CreateWorkspaceWithoutOwner`, `InviteFirstOwner`, `AssignHandle`.
+
+Needs core v0.0.35: a session limited to one workspace never administers the platform.
+
+## notification v0.2.0 — an SMS is taken, refused or unknown
+
+- **Outcomes:** providers say whether an SMS was taken, refused, or may have gone out (`ErrOutcomeUnknown`). `SMSMessage.Once` stops failover on an unknown outcome, so that the message is not sent twice; without it failover goes on as before.
+- **Hosts with their own queue:** `SendSMS`, and a gate asked before each SMS.
+- **Text (`pkg/sms`):** the size of a message in parts, and `Fold` to plain GSM-7 letters that keeps the marks of other scripts.
+- **Termii:** `TERMII_CHANNEL` chooses the route (default `generic`, as before); numbers are sent without a plus.
+
+## figs v0.0.12 — tables from files
+
+- **`pkg/table`:** reads uploaded CSV and Excel files within limits of size, time and memory, and writes CSV that no spreadsheet runs as a formula.
+- File resources are marked platform-wide, so a host can turn on the CRUD tenant guard. Built outside the workspace, figs now asks for the core version that has this.
+
+---
+
 ## capital v0.2.0 — one Stripe customer per workspace
 
 - **Card checks on the workspace's customer:** `payment.CustomerCardChecker` adds `InitCheckFor(customer, …)` to a `CardChecker`. Stripe opens the setup-mode check on the customer the host passes; with `""`, or a customer Stripe answers `resource_missing` for, it creates a customer for the workspace (metadata `workspaceId`) instead of finding one by billing email. The answer carries `"customer"`. Before, two workspaces with one billing email shared one Stripe customer and its saved cards. `InitCheck` is unchanged.

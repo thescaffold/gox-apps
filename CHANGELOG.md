@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## capital — one-off payments to merchants, and a workspace's own codes (not released yet)
+## capital v0.14.0 — one-off payments to merchants, and a workspace's own codes
 
 Off until a host uses it; nothing changes for hosts that don't. One migration, `AddCapitalVoucherCodes`, adds columns to the two voucher tables.
 

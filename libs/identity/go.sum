@@ -85,8 +85,8 @@ github.com/thescaffold/gox-apps/libs/assets v0.0.8 h1:7b4oG7ZVkYCRnwsP2F7BYbfrjs
 github.com/thescaffold/gox-apps/libs/assets v0.0.8/go.mod h1:ZimeSnMH0aop5MAe6Ojiw5/sT2NKg6IYDlGsPeZ6cq8=
 github.com/thescaffold/gox-apps/libs/flags v0.0.8 h1:3wFLa5XR85MM0Ksw9/jSknRGWXNC+gKe3R6mLwQTS2o=
 github.com/thescaffold/gox-apps/libs/flags v0.0.8/go.mod h1:yH1KKj8ieokkICKTR+RLgFU9hQUppUoJLeUxTYDGeeI=
-github.com/thescaffold/gox-packages/libs/core v0.0.34 h1:AzaTfj7NzQ0rbEHY1uo6GAOmKMK2O+VEtFX+XCmeMgY=
-github.com/thescaffold/gox-packages/libs/core v0.0.34/go.mod h1:SWp2dFrjbQF53mQlBPS19WBOSByMktgWyybVw8NaD78=
+github.com/thescaffold/gox-packages/libs/core v0.0.35 h1:t4VkXWNBCxoTsLMkp2wu9ocB5xd1BuuXaEdhXun9e6I=
+github.com/thescaffold/gox-packages/libs/core v0.0.35/go.mod h1:SWp2dFrjbQF53mQlBPS19WBOSByMktgWyybVw8NaD78=
 github.com/tinylib/msgp v1.6.4 h1:mOwYbyYDLPj35mkA2BjjYejgJk9BuHxDdvRnb6v2ZcQ=
 github.com/tinylib/msgp v1.6.4/go.mod h1:RSp0LW9oSxFut3KzESt5Voq4GVWyS+PSulT77roAqEA=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=

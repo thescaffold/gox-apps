@@ -2,9 +2,9 @@ module github.com/thescaffold/gox-apps/libs/assets
 
 go 1.25.3
 
-require github.com/awesome-goose/goose v0.0.36
+require github.com/awesome-goose/goose v0.0.37
 
-require github.com/thescaffold/gox-packages/libs/core v0.0.26
+require github.com/thescaffold/gox-packages/libs/core v0.0.35
 
 require (
 	github.com/cbroglie/mustache v1.4.0 // indirect

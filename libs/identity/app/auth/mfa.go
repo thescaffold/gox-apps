@@ -10,8 +10,10 @@ import (
 	"github.com/awesome-goose/goose/types"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	identitypkg "github.com/thescaffold/gox-apps/libs/identity/pkg"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/mfa"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/username"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -26,6 +28,7 @@ import (
 // and one proof.
 type MfaVerifyDto struct {
 	Ctx          ntxctx.NTXContext `context:"ntx"`
+	Site         entry.Site        `context:"site"`
 	Challenge    string            `json:"challenge" binding:"required"`
 	Code         string            `json:"code"`
 	RecoveryCode string            `json:"recoveryCode"`
@@ -78,6 +81,8 @@ type MfaKeyConfirmDto struct {
 type MfaPolicyDto struct {
 	Ctx     ntxctx.NTXContext `context:"ntx"`
 	Require bool              `json:"require"`
+	// Scope is whom it covers: "all" (the default) or "admins", the owners and admins.
+	Scope string `json:"scope"`
 }
 
 func (c *AuthController) bootMfa() {
@@ -126,9 +131,9 @@ func mfaError(title string, err error) types.Output {
 // 2FA: it answers with a challenge and the methods they can use. The bool is
 // false when there is no second step.
 //
-// onChallenge, when given, is told the challenge the second step will answer (SSO keeps its
-// SAML session for the device session made then).
-func (c *AuthController) secondStep(u *identityuser.User, clientID, userAgent string, pref map[string]any, onChallenge ...func(challenge string)) (types.Output, bool) {
+// origin, when given, is how the first step was made (single sign-on); the device session made
+// after the second step takes it.
+func (c *AuthController) secondStep(u *identityuser.User, clientID, userAgent string, pref map[string]any, origin ...signInOrigin) (types.Output, bool) {
 	if c.mfa == nil {
 		return nil, false
 	}
@@ -140,12 +145,13 @@ func (c *AuthController) secondStep(u *identityuser.User, clientID, userAgent st
 	if !on {
 		return nil, false
 	}
-	p, err := c.mfa.StartSignIn(context.Background(), u.Id, clientID, userAgent)
+	carry := ""
+	if len(origin) > 0 {
+		carry = origin[0].carry()
+	}
+	p, err := c.mfa.StartSignInWith(context.Background(), u.Id, clientID, userAgent, carry)
 	if err != nil {
 		return response.InternalServerError(title, "the sign-in could not be completed"), true
-	}
-	for _, fn := range onChallenge {
-		fn(p.Challenge)
 	}
 	return response.Success(map[string]any{
 		"mfaRequired": true,
@@ -171,25 +177,30 @@ func (c *AuthController) MfaVerify(dto *MfaVerifyDto) types.Output {
 	if u == nil || !c.usableReopening(u.Id) {
 		return mfaError(title, mfa.ErrChallengeExpired)
 	}
-	workspaces := c.workspacesForUser(u.Id, done.ClientID)
-	workspaceID := ""
-	if len(workspaces) > 0 {
-		workspaceID = workspaces[0].Id
+	// An SSO sign-in that needed the second factor: its workspace, and its SAML session.
+	from, err := originFrom(done.Carry)
+	if err != nil {
+		return mfaError(title, mfa.ErrChallengeExpired)
 	}
-	deviceID, sessionID := c.bootstrapDevice(u.Id, done.ClientID, done.UserAgent, cookieValue(dto.Cookie, DeviceCookie))
-	// An SSO sign-in that needed the second factor: its SAML session, for single logout.
-	var saml *ssoSession
-	if c.cache != nil {
-		if raw, ok := c.cache.Get(ssoMfaPrefix + dto.Challenge); ok {
-			c.cache.Del(ssoMfaPrefix + dto.Challenge)
-			var s ssoSession
-			if json.Unmarshal([]byte(raw), &s) == nil {
-				saml = &s
-			}
+	var named *username.Account
+	if from.Username {
+		if named, err = username.New(c.db.DB).Of(context.Background(), c.db.DB, u.Id); errors.Is(err, username.ErrNotFound) {
+			return mfaError(title, mfa.ErrChallengeExpired) // they have an address by now
+		} else if err != nil {
+			return c.busy(title)
 		}
 	}
-	c.linkSSOSession(sessionID, saml)
+	deviceID, sessionID := c.bootstrapDevice(u.Id, done.ClientID, done.UserAgent, cookieValue(dto.Cookie, DeviceCookie), from)
+	if sessionID == "" && from != (signInOrigin{}) {
+		return response.InternalServerError(title, "the sign-in could not be completed")
+	}
+	if named != nil {
+		if err := c.usernameWasIn(context.Background(), named, dto.Ctx, deviceID); err != nil {
+			return c.busy(title)
+		}
+	}
 	_ = c.auth.MarkSession(sessionID, done.Method, c.mfa.Clock())
+	workspaceID := c.startWorkspace(u, done.ClientID, sessionID, dto.Site)
 	access, refresh, err := c.auth.IssueTokens(u, done.ClientID, workspaceID, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, "the sign-in could not be completed")
@@ -201,7 +212,7 @@ func (c *AuthController) MfaVerify(dto *MfaVerifyDto) types.Output {
 	// what the browser re-mints its token from (GET sessions), and it hands out the
 	// workspace's token once the person creates or joins one.
 	c.logDeviceLogin(deviceID, sessionID, dto.Ctx)
-	return withDeviceCookie(response.Success(c.sessionPayload(u, done.ClientID, sessionID, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(u, done.ClientID, sessionID, dto.Site, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,
@@ -284,6 +295,9 @@ func (c *AuthController) MfaReauth(dto *MfaProofDto) types.Output {
 	}
 	access, err := c.auth.IssueAccessToken(u, dto.Ctx.ClientID, dto.Ctx.WorkspaceID, sid)
 	if err != nil {
+		if out, ok := refused(title, err); ok {
+			return out
+		}
 		return response.InternalServerError(title, "the session could not be renewed; try again")
 	}
 	return response.Success(map[string]any{"accessToken": access, "amr": identitypkg.AMR(method)}, title, "confirmed", nil)
@@ -315,6 +329,9 @@ func (c *AuthController) MfaTotpStart(dto *MfaProofDto) types.Output {
 	if out, ok := c.mfaReady(dto.Ctx); !ok {
 		return out
 	}
+	if !c.mayEnrol(dto.Ctx) {
+		return ownSignInNeeded(c.mfaTitle(dto.Ctx.Preference))
+	}
 	title := c.mfaTitle(dto.Ctx.Preference)
 	if err := c.reverify(dto); err != nil {
 		return mfaError(title, err)
@@ -323,7 +340,7 @@ func (c *AuthController) MfaTotpStart(dto *MfaProofDto) types.Output {
 	if u == nil {
 		return response.Unauthorized(title, "sign in first")
 	}
-	setup, err := c.mfa.StartTOTP(context.Background(), u.Id, issuer(), u.Email)
+	setup, err := c.mfa.StartTOTP(context.Background(), u.Id, issuer(), c.accountName(context.Background(), u))
 	if err != nil {
 		return mfaError(title, err)
 	}
@@ -335,13 +352,25 @@ func (c *AuthController) MfaTotpConfirm(dto *MfaTotpConfirmDto) types.Output {
 	if out, ok := c.mfaReady(dto.Ctx); !ok {
 		return out
 	}
+	if !c.mayEnrol(dto.Ctx) {
+		return ownSignInNeeded(c.mfaTitle(dto.Ctx.Preference))
+	}
 	title := c.mfaTitle(dto.Ctx.Preference)
 	codes, err := c.mfa.ConfirmTOTP(context.Background(), dto.Ctx.UserID, dto.FactorId, dto.Code)
 	if err != nil {
 		return mfaError(title, err)
 	}
+	c.passedHere(dto.Ctx, mfa.MethodTOTP)
 	c.emitAdded(dto.Ctx, codes != nil, mfa.KindTOTP, "Authenticator app")
 	return c.mfaAnswer(dto.Ctx, codes, nil, "authenticator app enabled")
+}
+
+// passedHere: under the host's rules (pkg/entry), confirming a factor is this session's second
+// step, so a workspace that asks for one opens at once.
+func (c *AuthController) passedHere(ctx ntxctx.NTXContext, method string) {
+	if r := entry.Current(); r != nil && r.SecondFactor {
+		_ = c.auth.MarkSession(sessionOf(ctx), method, c.mfa.Clock())
+	}
 }
 
 func (c *AuthController) mfaAnswer(ctx ntxctx.NTXContext, codes []string, extra map[string]any, msg string) types.Output {
@@ -365,6 +394,9 @@ func (c *AuthController) MfaKeyStart(dto *MfaProofDto) types.Output {
 	if out, ok := c.mfaReady(dto.Ctx); !ok {
 		return out
 	}
+	if !c.mayEnrol(dto.Ctx) {
+		return ownSignInNeeded(c.mfaTitle(dto.Ctx.Preference))
+	}
 	title := c.mfaTitle(dto.Ctx.Preference)
 	if err := c.reverify(dto); err != nil {
 		return mfaError(title, err)
@@ -373,7 +405,7 @@ func (c *AuthController) MfaKeyStart(dto *MfaProofDto) types.Output {
 	if u == nil {
 		return response.Unauthorized(title, "sign in first")
 	}
-	opts, token, err := c.mfa.BeginKey(context.Background(), u.Id, u.Email, u.Name)
+	opts, token, err := c.mfa.BeginKey(context.Background(), u.Id, c.accountName(context.Background(), u), u.Name)
 	if err != nil {
 		return mfaError(title, err)
 	}
@@ -385,10 +417,14 @@ func (c *AuthController) MfaKeyConfirm(dto *MfaKeyConfirmDto) types.Output {
 	if out, ok := c.mfaReady(dto.Ctx); !ok {
 		return out
 	}
+	if !c.mayEnrol(dto.Ctx) {
+		return ownSignInNeeded(c.mfaTitle(dto.Ctx.Preference))
+	}
 	key, codes, err := c.mfa.FinishKey(context.Background(), dto.Ctx.UserID, dto.Token, dto.Name, dto.Credential)
 	if err != nil {
 		return mfaError(c.mfaTitle(dto.Ctx.Preference), err)
 	}
+	c.passedHere(dto.Ctx, mfa.MethodWebAuthn)
 	c.emitAdded(dto.Ctx, codes != nil, mfa.KindWebAuthn, key.Name)
 	return c.mfaAnswer(dto.Ctx, codes, map[string]any{"key": key}, "security key added")
 }
@@ -431,7 +467,7 @@ func (c *AuthController) MfaRecovery(dto *MfaProofDto) types.Output {
 
 // policyView is the workspace's requirement and who has not set up 2FA yet.
 func (c *AuthController) policyView(ctx context.Context, ws, caller string) (map[string]any, error) {
-	req, err := c.mfa.Required(ctx, ws)
+	p, err := c.mfa.Requirement(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -449,11 +485,14 @@ func (c *AuthController) policyView(ctx context.Context, ws, caller string) (map
 	}
 	missing := []map[string]any{}
 	for _, m := range members {
+		if p.Scope == mfa.ScopeAdmins && m.Role != "owner" && m.Role != "admin" {
+			continue // not covered
+		}
 		if !on[m.UserID] {
 			missing = append(missing, map[string]any{"userId": m.UserID, "name": m.Name, "email": m.Email})
 		}
 	}
-	return map[string]any{"require": req, "missing": missing, "members": len(members), "youEnrolled": on[caller]}, nil
+	return map[string]any{"require": p.Require, "scope": p.Scope, "missing": missing, "members": len(members), "youEnrolled": on[caller]}, nil
 }
 
 func (c *AuthController) policyAdmin(ctx ntxctx.NTXContext) (types.Output, bool) {
@@ -493,10 +532,13 @@ func (c *AuthController) MfaSetPolicy(dto *MfaPolicyDto) types.Output {
 	}
 	title := c.mfaTitle(dto.Ctx.Preference)
 	ctx := context.Background()
-	if err := c.mfa.SetRequired(ctx, dto.Ctx.WorkspaceID, dto.Ctx.UserID, dto.Require); err != nil {
+	if err := c.mfa.SetRequirement(ctx, dto.Ctx.WorkspaceID, dto.Ctx.UserID, dto.Require, dto.Scope); err != nil {
+		if errors.Is(err, mfa.ErrScope) {
+			return response.ErrorCode(title, err.Error(), 400, "invalid")
+		}
 		return mfaError(title, err)
 	}
-	mfa.Emit(ctx, mfa.Event{Action: "mfa.policy.change", UserID: dto.Ctx.UserID, WorkspaceID: dto.Ctx.WorkspaceID, Detail: map[string]any{"require": dto.Require}})
+	mfa.Emit(ctx, mfa.Event{Action: "mfa.policy.change", UserID: dto.Ctx.UserID, WorkspaceID: dto.Ctx.WorkspaceID, Detail: map[string]any{"require": dto.Require, "scope": dto.Scope}})
 	v, err := c.policyView(ctx, dto.Ctx.WorkspaceID, dto.Ctx.UserID)
 	if err != nil {
 		return mfaError(title, err)

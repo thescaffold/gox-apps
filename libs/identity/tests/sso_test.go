@@ -317,6 +317,54 @@ func TestSSO_EnforcementClosesThePasswordAndCodePaths(t *testing.T) {
 	}
 }
 
+// The provider is down and the domain is no longer verified: an admin can still stop requiring it,
+// and nothing else changes.
+func TestSSO_StopEnforcingNeedsNeitherTheProviderNorTheDomain(t *testing.T) {
+	w := ssoRig(t)
+	stop := func(user string, enforce bool) reply {
+		return decode(t, w.r.ctl.SsoPutConnection(&auth.SsoConnectionDto{Ctx: w.ctx(user), EnforceOnly: true, Enforce: enforce, Issuer: "https://other.test"}))
+	}
+	if rep := stop(w.admin, false); rep.code != 404 {
+		t.Fatalf("with no connection: %d %v", rep.code, rep.body)
+	}
+	email := "ada-" + uuid.NewString()[:6] + "@" + w.domain
+	personAt(w.r, email)
+	login := func() int {
+		return decode(t, w.r.ctl.Login(&auth.LoginDto{Ref: email, Secret: testPassword, ClientId: w.r.client})).code
+	}
+	if rep := w.connect(true); rep.code != 200 || login() != 403 {
+		t.Fatalf("required: %d %v", rep.code, rep.body)
+	}
+	row := func() (out struct{ Issuer, OidcClientID, ClientSecretSealed, Domains string }) {
+		w.r.db.Raw(`SELECT issuer, oidc_client_id, client_secret_sealed, domains::text AS domains FROM "IdentitySsoConnections" WHERE workspace_id = ?`, w.ws).Scan(&out)
+		return out
+	}
+	was := row()
+	w.idp.srv.Close()
+	w.dir.domains = map[string]bool{}
+
+	member, _ := w.r.person("member")
+	w.r.join(member, w.ws, "member")
+	if rep := stop(member.Id, false); rep.code != 403 {
+		t.Errorf("a member: %d", rep.code)
+	}
+	if rep := stop(w.admin, true); rep.code != 400 || login() != 403 {
+		t.Errorf("requiring it the short way: %d %v", rep.code, rep.body)
+	}
+	if rep := stop(w.admin, false); rep.code != 200 || rep.data()["enforce"] != false || rep.data()["issuer"] != was.Issuer {
+		t.Fatalf("stop: %d %v", rep.code, rep.body)
+	}
+	if now := row(); now != was || was.ClientSecretSealed == "" {
+		t.Errorf("the connection changed: %+v, was %+v", now, was)
+	}
+	if got := login(); got != 200 {
+		t.Errorf("the password afterwards: %d", got)
+	}
+	if rep := stop(w.admin, false); rep.code != 200 {
+		t.Errorf("again: %d", rep.code)
+	}
+}
+
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 // personAt creates a user with a password, a workspace and the given email.

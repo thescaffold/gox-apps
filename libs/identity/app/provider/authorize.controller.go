@@ -321,7 +321,7 @@ func (c *AuthorizeController) workspacesForUser(userId, clientId string) []ident
 // bootstrapWorkspace creates a default workspace + UCW (owner) row for a
 // brand-new user. Mirrors TS body lines 363–395.
 func (c *AuthorizeController) bootstrapWorkspace(user *identityuser.User, clientId string) *identityworkspace.Workspace {
-	if c.workspaceEntity == nil || c.ucwEntity == nil {
+	if c.workspaceEntity == nil || c.ucwEntity == nil || !org.SelfService() {
 		return nil
 	}
 	name := "My Workspace"

@@ -23,6 +23,9 @@ var (
 // a host's gateway what to let through.
 var OpenRoutes = []OpenRoute{
 	{Prefix: "/apps/identity/login", Methods: post, Reason: "password sign-in"},
+	{Prefix: "/apps/identity/username/available", Methods: get, Reason: "whether this address signs people in with a username"},
+	{Prefix: "/apps/identity/username/login", Methods: post, Reason: "sign-in with a username and PIN"},
+	{Prefix: "/apps/identity/username/pin", Methods: post, Reason: "the person's own PIN in place of the one given, with the login's ticket; /username/pin/change checks its own session"},
 	{Prefix: "/apps/identity/initiate", Methods: post, Reason: "sign-up: the code to the address"},
 	{Prefix: "/apps/identity/verify", Methods: post, Reason: "sign-up: the code"},
 	{Prefix: "/apps/identity/secret", Methods: post, Reason: "sign-up: the password (/secret), and an initial password changed with POST /login's ticket (/secret/initial); /secret/change checks its own session"},
@@ -40,9 +43,12 @@ var OpenRoutes = []OpenRoute{
 	{Prefix: "/apps/identity/sso/start", Methods: post, Reason: "single sign-on: the redirect to the identity provider"},
 	{Prefix: "/apps/identity/sso/callback", Methods: get, Reason: "single sign-on: the OpenID Connect callback"},
 	{Prefix: "/apps/identity/sso/exchange", Methods: post, Reason: "single sign-on: the one-use result for tokens"},
+	{Prefix: "/apps/identity/handoff/start", Methods: post, Reason: "a sign-in handed over to a workspace's other address: asking for it"},
+	{Prefix: "/apps/identity/handoff/exchange", Methods: post, Reason: "a sign-in handed over: the one-use code and the browser's secret are the credential"},
 	{Prefix: "/apps/identity/sso/saml/", Reason: "SAML metadata, assertion consumer and single logout: the identity provider calls them"},
 	{Prefix: "/apps/identity/sso/recovery/", Methods: post, Reason: "single sign-on recovery by DNS"},
 	{Prefix: "/apps/identity/invitations/", Methods: get, Reason: "an invitation's details: the token is the credential; accepting needs a session"},
+	{Prefix: "/apps/identity/invitations/register", Methods: post, Reason: "joining from an invitation with a new account: the token is the credential"},
 	{Prefix: "/apps/identity/legal", Methods: get, Reason: "the legal documents in force, for the sign-up form; /legal/status checks its own session"},
 	{Prefix: "/apps/identity/account/export/download", Methods: get, Reason: "a data export's single-use link: the token is the credential"},
 }

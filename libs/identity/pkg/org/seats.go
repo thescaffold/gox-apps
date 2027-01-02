@@ -81,16 +81,26 @@ func (s *Service) Seat(ctx context.Context, ws, userID string) (string, error) {
 	return strings.ToLower(status[0]), nil
 }
 
-func (s *Service) owners(ctx context.Context, ws string) (int64, error) {
-	var n int64
-	err := s.DB.WithContext(ctx).Table(`"IdentityUserClientWorkspaces"`).
-		Where("workspace_id = ? AND deleted_at IS NULL AND lower(status) = 'owner'", ws).Count(&n).Error
-	return n, err
+// keepOwner refuses userID giving up the owner seat when nobody else owns the workspace. It locks the
+// owners' seats, so run it in the transaction of the change: of two owners who remove each other at
+// the same moment, the second is refused.
+func (s *Service) keepOwner(ctx context.Context, ws, userID string) error {
+	var owners []string
+	if err := s.DB.WithContext(ctx).Raw(`SELECT m.user_id FROM "IdentityUserClientWorkspaces" m JOIN "IdentityUsers" u ON u.id = m.user_id
+		WHERE m.workspace_id = ? AND m.deleted_at IS NULL AND lower(m.status) = 'owner' AND u.deleted_at IS NULL ORDER BY m.id FOR UPDATE OF m`, ws).Scan(&owners).Error; err != nil {
+		return err
+	}
+	for _, o := range owners {
+		if o != userID {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: the workspace must keep at least one owner", ErrInvalid)
 }
 
 // checkSeatChange applies the rules every seat change follows: the actor is an
 // owner or admin; nobody grants or takes away a seat above their own; only an
-// owner grants or removes owner; and the last owner keeps their seat.
+// owner grants or removes owner. That the last owner keeps their seat is keepOwner's.
 func (s *Service) checkSeatChange(ctx context.Context, ws, actorID, userID, to string) (from string, err error) {
 	actor, err := s.Seat(ctx, ws, actorID)
 	if err != nil {
@@ -116,15 +126,6 @@ func (s *Service) checkSeatChange(ctx context.Context, ws, actorID, userID, to s
 	if (from == "owner" || to == "owner") && actor != "owner" {
 		return "", fmt.Errorf("%w: only an owner can grant or remove the owner seat", ErrNotAllowed)
 	}
-	if from == "owner" && to != "owner" {
-		n, err := s.owners(ctx, ws)
-		if err != nil {
-			return "", err
-		}
-		if n <= 1 {
-			return "", fmt.Errorf("%w: the workspace must keep at least one owner", ErrInvalid)
-		}
-	}
 	return from, nil
 }
 
@@ -143,6 +144,11 @@ func (s *Service) SetSeat(ctx context.Context, ws, actorID, userID, role string)
 		return nil
 	}
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if from == "owner" {
+			if err := (&Service{DB: tx}).keepOwner(ctx, ws, userID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Exec(`UPDATE "IdentityUserClientWorkspaces" SET status = ?, updated_at = now()
 			WHERE workspace_id = ? AND user_id = ? AND deleted_at IS NULL`, role, ws, userID).Error; err != nil {
 			return err
@@ -166,6 +172,11 @@ func (s *Service) RemoveSeat(ctx context.Context, ws, actorID, userID string) er
 	}
 	var teams int64
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if from == "owner" {
+			if err := (&Service{DB: tx}).keepOwner(ctx, ws, userID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Exec(`UPDATE "IdentityUserClientWorkspaces" SET deleted_at = now()
 			WHERE workspace_id = ? AND user_id = ? AND deleted_at IS NULL`, ws, userID).Error; err != nil {
 			return err

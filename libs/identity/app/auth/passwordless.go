@@ -8,8 +8,8 @@ import (
 	"github.com/google/uuid"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	identityworkspace "github.com/thescaffold/gox-apps/libs/identity/app/workspace"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
-	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -21,6 +21,7 @@ import (
 // OtpRequestDto carries POST /otp.
 type OtpRequestDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
+	Site     entry.Site        `context:"site"`
 	Ref      string            `json:"ref"      binding:"required"` // email or phone
 	ClientId string            `json:"clientId" binding:"required"`
 	// A solved POST /pow/challenge, asked for when IDENTITY_POW_REQUIRED is on.
@@ -31,6 +32,7 @@ type OtpRequestDto struct {
 // OtpVerifyDto carries POST /otp/verify.
 type OtpVerifyDto struct {
 	Ctx       ntxctx.NTXContext `context:"ntx"`
+	Site      entry.Site        `context:"site"`
 	Ref       string            `json:"ref"       binding:"required"`
 	Code      string            `json:"code"      binding:"required"`
 	ClientId  string            `json:"clientId"  binding:"required"`
@@ -55,7 +57,7 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 	if err != nil {
 		return response.BadRequest(title, err.Error())
 	}
-	if sso.Enforced(context.Background(), ref) {
+	if c.ssoRequired(ref, dto.Site) {
 		return c.ssoEnforcedResponse(dto.Ctx.Preference)
 	}
 	if out := c.limitAddress(context.Background(), "otp-send", dto.Ctx, limitSend, title); out != nil {
@@ -64,7 +66,15 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 	if out := c.requirePow(dto.PowChallenge, dto.PowSolution, title); out != nil {
 		return out
 	}
-	code, err := c.signin.Issue(context.Background(), ref, dto.ClientId)
+	proven := typ == identityotp.Phone && provenPhones()
+	codeClient := dto.ClientId
+	if proven {
+		codeClient = phoneSignIn
+		if out := c.phoneShut(context.Background(), ref, title); out != nil {
+			return out
+		}
+	}
+	code, err := c.signin.Issue(context.Background(), ref, codeClient)
 	switch {
 	case errors.Is(err, identityotp.ErrThrottled), errors.Is(err, identityotp.ErrTooMany):
 		return response.Error(title, err.Error(), 429)
@@ -72,15 +82,16 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 		return response.InternalServerError(title, "the code could not be sent")
 	}
 	userID := uuid.NewString() // notifications need an owner id; the real one is unknown until verify
-	if u, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref); u != nil {
+	u := c.personAt(ref, typ)
+	if u != nil {
 		userID = u.Id
 	}
 	channel := "email"
 	if typ == identityotp.Phone {
 		channel = "sms"
 	}
-	if c.tracker != nil {
-		c.tracker.Message("apps.notification.message.new", map[string]any{
+	if c.tracker != nil && (u != nil || !proven) { // no message to a number that is nobody's
+		msg := map[string]any{
 			"reference": "otp-" + uuid.NewString(),
 			"userId":    userID,
 			"clientId":  dto.ClientId,
@@ -91,7 +102,12 @@ func (c *AuthController) OtpRequest(dto *OtpRequestDto) types.Output {
 			"type":      "security",
 			"priority":  "high",
 			"scope":     "user",
-		})
+		}
+		if proven {
+			go c.tracker.Message("apps.notification.message.new", msg) // the answer takes no longer than for an unknown number
+		} else {
+			c.tracker.Message("apps.notification.message.new", msg)
+		}
 	}
 	return response.Success(map[string]any{"sent": true, "type": typ}, title, "if the address is valid, a code is on its way", nil)
 }
@@ -108,18 +124,30 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	if nerr != nil {
 		return response.BadRequest(title, nerr.Error())
 	}
-	if sso.Enforced(context.Background(), ref) {
+	if c.ssoRequired(ref, dto.Site) {
 		return c.ssoEnforcedResponse(pref)
 	}
 	if out := c.limitAddress(context.Background(), "otp-answer", dto.Ctx, limitAnswer, title); out != nil {
 		return out
 	}
-	if existing, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref); existing == nil {
+	proven := typ == identityotp.Phone && provenPhones()
+	codeClient := dto.ClientId
+	if proven {
+		codeClient = phoneSignIn
+		if out := c.phoneShut(context.Background(), ref, title); out != nil {
+			return out
+		}
+	} else if c.personAt(ref, typ) == nil {
 		if out := legalAtSignUp(dto.Legal, title); out != nil {
 			return out
 		}
 	}
-	if err := c.signin.Check(context.Background(), ref, dto.ClientId, dto.Code); err != nil {
+	if err := c.signin.Check(context.Background(), ref, codeClient, dto.Code); err != nil {
+		if proven && errors.Is(err, identityotp.ErrInvalid) {
+			if out := c.phoneFailed(context.Background(), ref, title); out != nil {
+				return out
+			}
+		}
 		if errors.Is(err, identityotp.ErrLocked) {
 			return response.Error(title, err.Error(), 429)
 		}
@@ -129,8 +157,19 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		return response.InternalServerError(title, "the code could not be checked")
 	}
 
-	u, _ := c.userEntity.First(`"ref" = ? OR "email" = ?`, ref, ref)
+	u := c.personAt(ref, typ)
 	isNew := u == nil
+	if proven {
+		c.succeeded(context.Background(), phoneKey(ref))
+		if u == nil {
+			return response.Unauthorized(title, "the code is invalid or has expired")
+		}
+	}
+	// The person's organization may ask for its own sign-in, by their email address. Said only now
+	// that they have proven the number.
+	if typ == identityotp.Phone && u != nil && c.ssoRequired(u.Email, dto.Site) {
+		return c.ssoEnforcedResponse(pref)
+	}
 	var ws *identityworkspace.Workspace
 	if isNew {
 		r, t := ref, typ
@@ -163,15 +202,8 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 		c.reopen(u.Id) // signing in during a deletion grace period keeps the account
 	}
 
-	workspaces := c.workspacesForUser(u.Id, dto.ClientId)
-	if isNew && ws != nil && len(workspaces) == 0 {
-		workspaces = []identityworkspace.Workspace{*ws}
-	}
-	workspaceID := ""
-	if len(workspaces) > 0 {
-		workspaceID = workspaces[0].Id
-	}
 	deviceID, sessionID := c.bootstrapDevice(u.Id, dto.ClientId, dto.UserAgent, cookieValue(dto.Cookie, DeviceCookie))
+	workspaceID := c.startWorkspace(u, dto.ClientId, sessionID, dto.Site)
 	access, refresh, err := c.auth.IssueTokens(u, dto.ClientId, workspaceID, sessionID)
 	if err != nil {
 		return response.Unauthorized(title, err.Error())
@@ -180,7 +212,7 @@ func (c *AuthController) OtpVerify(dto *OtpVerifyDto) types.Output {
 	// what the browser re-mints its token from (GET sessions), and it hands out the
 	// workspace's token once the person creates or joins one.
 	c.logDeviceLogin(deviceID, sessionID, dto.Ctx)
-	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionID, map[string]any{
+	return withDeviceCookie(response.Success(c.sessionPayload(u, dto.ClientId, sessionID, dto.Site, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,

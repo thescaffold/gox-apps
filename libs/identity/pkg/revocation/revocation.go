@@ -42,6 +42,24 @@ func (s *Store) RevokeUser(ctx context.Context, userID, reason string) error {
 		userID, now.UnixMilli(), reason, now).Error
 }
 
+// EndAll signs the person out everywhere, in tx: their sessions on every device, their refresh
+// tokens, a sign-in on its way to another address, and the access tokens already handed out.
+func EndAll(ctx context.Context, tx *gorm.DB, userID, reason string) error {
+	for _, table := range []string{"IdentityDeviceSessions", "IdentityTokens", "IdentityHandoffs", "IdentityPushTokens"} {
+		if err := tx.WithContext(ctx).Exec(`DELETE FROM "`+table+`" WHERE "user_id" = ?`, userID).Error; err != nil {
+			return err
+		}
+	}
+	return (&Store{DB: tx}).RevokeUser(ctx, userID, reason)
+}
+
+// EndOthers signs the person out of every session but sid and the one it was handed over from, in tx.
+// A session's tokens end with it.
+func EndOthers(ctx context.Context, tx *gorm.DB, userID, sid string) error {
+	return tx.WithContext(ctx).Exec(`DELETE FROM "IdentityDeviceSessions" WHERE "user_id" = ? AND "id" <> ?
+		AND "id" <> COALESCE((SELECT "handed_from" FROM "IdentityDeviceSessions" WHERE "id" = ? AND "user_id" = ?), '')`, userID, sid, sid, userID).Error
+}
+
 // Revoked reports whether a token issued at iatMs for userID is refused.
 func (s *Store) Revoked(ctx context.Context, userID string, iatMs int64) bool {
 	return s.RevokedIn(ctx, userID, "", iatMs)
@@ -56,7 +74,9 @@ func (s *Store) RevokedIn(ctx context.Context, userID, sid string, iatMs int64) 
 	}
 	err := s.DB.WithContext(ctx).Raw(`SELECT
 		COALESCE((SELECT "valid_after_ms" FROM "IdentityUserRevocations" WHERE "user_id" = ?), 0) AS after,
-		(? <> '' AND NOT EXISTS (SELECT 1 FROM "IdentityDeviceSessions" WHERE "id" = ? AND "user_id" = ? AND "deleted_at" IS NULL)) AS ended`,
+		(? <> '' AND NOT EXISTS (SELECT 1 FROM "IdentityDeviceSessions" WHERE "id" = ? AND "user_id" = ? AND "deleted_at" IS NULL
+			-- one handed over from another session ends with it
+			AND ("handed_from" = '' OR EXISTS (SELECT 1 FROM "IdentityDeviceSessions" p WHERE p."id" = "IdentityDeviceSessions"."handed_from" AND p."deleted_at" IS NULL)))) AS ended`,
 		userID, sid, sid, userID).Scan(&r).Error
 	if err != nil {
 		return false

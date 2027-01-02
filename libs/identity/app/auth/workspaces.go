@@ -6,8 +6,10 @@ import (
 	"strings"
 
 	"github.com/awesome-goose/goose/types"
+	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
 	identityworkspace "github.com/thescaffold/gox-apps/libs/identity/app/workspace"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
@@ -63,6 +65,8 @@ func orgError(title string, err error) types.Output {
 		return response.ErrorCode(title, err.Error(), 409, "handle_taken")
 	case errors.Is(err, org.ErrHandleInvalid), errors.Is(err, org.ErrRegion), errors.Is(err, org.ErrInvalid):
 		return response.ErrorCode(title, strings.TrimPrefix(err.Error(), "invalid: "), 400, "invalid")
+	case errors.Is(err, org.ErrNoSelfService):
+		return response.ErrorCode(title, err.Error(), 403, "self_service_off")
 	case errors.Is(err, org.ErrNotAllowed):
 		return response.Forbidden(title, "only the organization's owners and admins can change it")
 	}
@@ -135,6 +139,12 @@ func (c *AuthController) MyWorkspaces(dto *MyWorkspacesDto) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, dto.Ctx.Preference)
 	links, _ := c.ucwEntity.Find(0, 0, `"user_id" = ? AND "client_id" = ?`, dto.Ctx.UserID, dto.Ctx.ClientID)
 	out := make([]map[string]any, 0, len(links))
+	var u *identityuser.User
+	if entry.On() {
+		if u, _ = c.userEntity.First(`"id" = ?`, dto.Ctx.UserID); u == nil {
+			return response.Unauthorized(title, "sign in first")
+		}
+	}
 	for _, l := range links {
 		w, err := c.workspaceEntity.First(`"id" = ?`, l.WorkspaceId)
 		if err != nil || w == nil {
@@ -144,7 +154,22 @@ func (c *AuthController) MyWorkspaces(dto *MyWorkspacesDto) types.Output {
 		if l.Status != nil {
 			role = *l.Status
 		}
-		out = append(out, workspaceView(w, role))
+		v := workspaceView(w, role)
+		if u != nil {
+			// one the session may not open says why (`gate`); another workspace's session
+			// is not told about the rest
+			reason, ok := c.mayOpen(u, w.Id, sessionOf(dto.Ctx))
+			if reason == entry.ReasonBound {
+				continue
+			}
+			if !ok {
+				v["gate"] = reason
+			}
+			if o := entry.OriginOf(context.Background(), w.Id); o != "" {
+				v["origin"] = o // where it is opened
+			}
+		}
+		out = append(out, v)
 	}
 	return response.Success(out, title, "ok", nil)
 }
@@ -152,6 +177,9 @@ func (c *AuthController) MyWorkspaces(dto *MyWorkspacesDto) types.Output {
 // CreateMyWorkspace makes a new workspace owned by the caller.
 func (c *AuthController) CreateMyWorkspace(dto *CreateMyWorkspaceDto) types.Output {
 	title := c.lang.Translate("apps.identity.app.title", nil, dto.Ctx.Preference)
+	if !org.SelfService() {
+		return orgError(title, org.ErrNoSelfService)
+	}
 	if dto.Ctx.ClientID == "" {
 		// a workspace made here would be recorded under no app, and nobody could switch into it
 		return response.ErrorCode(title, "this session names no app; sign in again before creating a workspace", 400, "invalid")
@@ -188,6 +216,9 @@ func (c *AuthController) UpdateMyWorkspace(dto *UpdateMyWorkspaceDto) types.Outp
 	title := c.lang.Translate("apps.identity.app.title", nil, dto.Ctx.Preference)
 	if c.db == nil {
 		return response.InternalServerError(title, "workspaces are not available")
+	}
+	if b := boundTo(dto.Ctx); b != "" && b != dto.Id {
+		return ownSignInNeeded(title)
 	}
 	svc := org.New(c.db.DB)
 	ctx := context.Background()

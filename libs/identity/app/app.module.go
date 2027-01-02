@@ -18,12 +18,12 @@ import (
 	identitypermissiontype "github.com/thescaffold/gox-apps/libs/identity/app/permissiontype"
 	identityprovider "github.com/thescaffold/gox-apps/libs/identity/app/provider"
 	identityproviderlog "github.com/thescaffold/gox-apps/libs/identity/app/providerlog"
+	identitypushtoken "github.com/thescaffold/gox-apps/libs/identity/app/pushtoken"
 	identityrole "github.com/thescaffold/gox-apps/libs/identity/app/role"
 	identityroletype "github.com/thescaffold/gox-apps/libs/identity/app/roletype"
 	identitytoken "github.com/thescaffold/gox-apps/libs/identity/app/token"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
 	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
-	identitypushtoken "github.com/thescaffold/gox-apps/libs/identity/app/pushtoken"
 	identityuserkey "github.com/thescaffold/gox-apps/libs/identity/app/userkey"
 	identityworkspace "github.com/thescaffold/gox-apps/libs/identity/app/workspace"
 	"github.com/thescaffold/gox-apps/libs/identity/migrations"
@@ -100,6 +100,22 @@ var Migrations = []sql.Migration{
 	&migrations.RefreshTokenRotation{},
 	// The devices each person signed in from (IDENTITY_NEW_DEVICE_NOTICE).
 	&migrations.CreateIdentityKnownDevices{},
+	// Roles held over a unit, built-in role keys, host-defined unit kinds (org.SetRules).
+	&migrations.IdentityScopedRoles{},
+	&migrations.IdentityInvitationRoles{},
+	// Which workspace a session is for (pkg/entry).
+	&migrations.SessionEntry{},
+	&migrations.CreateIdentityPhones{},
+	&migrations.MfaPolicyScope{},
+	// Handing a sign-in over to a workspace's other address (entry.Rules.Handoff).
+	&migrations.CreateIdentityHandoffs{},
+	&migrations.UsersByEmail{},
+	&migrations.OpenInvitationsByEmail{},
+	// Whose second factor was reset (mfa.Reset).
+	&migrations.CreateIdentityMfaResets{},
+	// Accounts with a username and PIN, and no email address (pkg/username).
+	&migrations.CreateIdentityUsernames{},
+	&migrations.UsersWithoutEmail{},
 }
 
 type AppModule struct{}

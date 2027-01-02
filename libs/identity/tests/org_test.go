@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -575,5 +576,17 @@ func TestOrg_AuditTrailAndNotifications(t *testing.T) {
 	// Another workspace's trail is its own.
 	if other, _ := e.svc.Activity(e.ctx, newWS(), 100); len(other) != 0 {
 		t.Fatalf("another workspace sees %d events", len(other))
+	}
+	// Kept for a limited time: the old go, a batch at a time.
+	e.db.Exec(`DELETE FROM "IdentityOrgEvents" WHERE workspace_id <> ?`, ws)
+	cutoff := time.Now().AddDate(-1, 0, 0)
+	e.db.Exec(`UPDATE "IdentityOrgEvents" SET created_at = ? WHERE workspace_id = ? AND action = 'team.member.added'`, cutoff.Add(-time.Hour), ws)
+	for i, want := range []int64{3, 1, 0} {
+		if n, err := e.svc.PurgeActivity(e.ctx, cutoff, 3); err != nil || n != want {
+			t.Fatalf("purge %d: %d %v, want %d", i, n, err, want)
+		}
+	}
+	if left, _ := e.svc.Activity(e.ctx, ws, 100); len(left) != len(evs)-4 {
+		t.Fatalf("%d left of %d", len(left), len(evs))
 	}
 }

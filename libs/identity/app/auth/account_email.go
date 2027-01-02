@@ -9,6 +9,7 @@ import (
 	"github.com/awesome-goose/goose/types"
 	"github.com/google/uuid"
 	identityuser "github.com/thescaffold/gox-apps/libs/identity/app/user"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	identityotp "github.com/thescaffold/gox-apps/libs/identity/pkg/otp"
 	"github.com/thescaffold/gox-apps/libs/identity/pkg/sso"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
@@ -63,6 +64,29 @@ func (c *AuthController) emailTaken(ref, self string) bool {
 	return u != nil
 }
 
+// emailLocked: under the host's rules (pkg/entry), someone whose organization requires single
+// sign-on of their address cannot leave the rule by changing the address. Every membership
+// counts: the client is whatever the person's session was asked for with.
+func (c *AuthController) emailLocked(u *identityuser.User) (string, bool) {
+	if !entry.On() {
+		return "", false
+	}
+	links, err := c.ucwEntity.Find(0, 0, `"user_id" = ?`, u.Id)
+	if err != nil {
+		return "your organizations could not be checked; try again shortly", true
+	}
+	for _, l := range links {
+		if must, err := sso.EnforcedIn(context.Background(), l.WorkspaceId, u.Email); err != nil || must {
+			name := "your organization"
+			if w, _ := c.workspaceEntity.First(`"id" = ?`, l.WorkspaceId); w != nil {
+				name = w.Name
+			}
+			return name + " signs you in with this address; ask its admin to change it", true
+		}
+	}
+	return "", false
+}
+
 // EmailChangeStart is POST /account/email {email}: a code goes to the new address. Nothing changes
 // until it is entered.
 func (c *AuthController) EmailChangeStart(dto *EmailChangeDto) types.Output {
@@ -84,7 +108,10 @@ func (c *AuthController) EmailChangeStart(dto *EmailChangeDto) types.Output {
 	if c.emailTaken(ref, u.Id) {
 		return response.ErrorCode(title, "that address belongs to another account", 409, "email_taken")
 	}
-	if sso.Enforced(context.Background(), ref) {
+	if why, locked := c.emailLocked(u); locked {
+		return response.ErrorCode(title, why, 409, "sso_enforced")
+	}
+	if !entry.On() && sso.Enforced(context.Background(), ref) {
 		return response.ErrorCode(title, "that address's organization signs in with single sign-on; ask its admin", 400, "sso_enforced")
 	}
 	code, err := c.signin.Issue(context.Background(), ref, emailChangeClient(u.Id))
@@ -131,6 +158,9 @@ func (c *AuthController) EmailChangeVerify(dto *EmailChangeDto) types.Output {
 			return response.Error(title, err.Error(), 429)
 		}
 		return response.Unauthorized(title, "the code is invalid or has expired")
+	}
+	if why, locked := c.emailLocked(u); locked {
+		return response.ErrorCode(title, why, 409, "sso_enforced")
 	}
 	if c.emailTaken(ref, u.Id) {
 		return response.ErrorCode(title, "that address belongs to another account", 409, "email_taken")

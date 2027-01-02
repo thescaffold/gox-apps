@@ -18,6 +18,16 @@ func newDeviceNotice() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv(NewDeviceNoticeEnv)), "true")
 }
 
+// knowDevice makes deviceID one the person is known to use, so that no notice is sent about it.
+func (c *AuthController) knowDevice(userID, deviceID string) {
+	if c.db == nil || userID == "" || deviceID == "" || !newDeviceNotice() {
+		return
+	}
+	now := time.Now().UTC()
+	c.db.DB.Exec(`INSERT INTO "IdentityKnownDevices" ("user_id", "device_id", "first_seen_at", "last_seen_at") VALUES (?, ?, ?, ?)
+		ON CONFLICT ("user_id", "device_id") DO NOTHING`, userID, deviceID, now, now)
+}
+
 // noteDevice records that userID signed in from deviceID, and tells them when
 // it is a device they never used before and not their first.
 func (c *AuthController) noteDevice(userID, deviceID, clientID, ip string) {

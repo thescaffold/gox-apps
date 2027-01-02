@@ -2,6 +2,7 @@ package provider
 
 import (
 	"github.com/awesome-goose/goose/modules/router"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	coreauth "github.com/thescaffold/gox-packages/libs/core/auth"
 )
 
@@ -12,6 +13,6 @@ import (
 var ROUTES = router.ForRoutes(
 	router.Get("/provider/providers", []any{ProviderController{}, "Providers"}),
 	router.Get("/provider/:provider/provider", []any{ProviderController{}, "Provider"}),
-	router.Post("/provider/:provider/authorize", []any{AuthorizeController{}, "Authorize"}),
+	router.Post("/provider/:provider/authorize", []any{AuthorizeController{}, "Authorize"}, &entry.AtHome{}),
 	coreauth.SecureAdmin(router.Resource("provider", ProviderController{}).All()),
 )

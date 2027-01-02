@@ -20,6 +20,7 @@ var (
 	customEmail    = map[string]func(EmailMessage) bool{}
 	customEmailErr = map[string]EmailSender{}
 	customSMS      = map[string]func(SMSMessage) bool{}
+	customSMSErr   = map[string]SMSSender{}
 )
 
 // EmailSender sends one email and says why it did not go. A provider whose
@@ -67,6 +68,13 @@ func customSMSFor(name string) (func(SMSMessage) bool, bool) {
 	customMu.RLock()
 	defer customMu.RUnlock()
 	f, ok := customSMS[name]
+	return f, ok
+}
+
+func customSMSSenderFor(name string) (SMSSender, bool) {
+	customMu.RLock()
+	defer customMu.RUnlock()
+	f, ok := customSMSErr[name]
 	return f, ok
 }
 
@@ -160,8 +168,9 @@ func sendWithFailover(channel, list string, send func(name string) bool) bool {
 }
 
 // sendWithFailoverErr is sendWithFailover that names the provider that took
-// the message (or was tried last) and says why the last attempt failed.
-func sendWithFailoverErr(channel, list string, send func(name string) error) (string, error) {
+// the message (or was tried last) and says why the last attempt failed. A
+// failure stop answers true to is not handed to the next provider.
+func sendWithFailoverErr(channel, list string, send func(name string) error, stop ...func(error) bool) (string, error) {
 	names := splitProviders(list)
 	if len(names) == 0 {
 		return "", fmt.Errorf("no %s provider is set", channel)
@@ -177,6 +186,11 @@ func sendWithFailoverErr(channel, list string, send func(name string) error) (st
 		recordResult(channel, name, err == nil)
 		if err == nil {
 			return name, nil
+		}
+		for _, f := range stop {
+			if f(err) {
+				return name, err
+			}
 		}
 		last, lastErr = name, err
 	}

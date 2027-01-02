@@ -6,6 +6,7 @@ import (
 	assetsapp "github.com/thescaffold/gox-apps/libs/assets/app"
 	flagsapp "github.com/thescaffold/gox-apps/libs/flags/app/flag"
 	identityucw "github.com/thescaffold/gox-apps/libs/identity/app/userclientworkspace"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/org"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/crud"
 	"github.com/thescaffold/gox-packages/libs/core/events"
@@ -83,6 +84,9 @@ func (c *WorkspaceController) OnRegister() {
 		},
 		Hooks: map[string]crud.HookFn{
 			crud.BeforeCreate: func(payload any, ctx ntxctx.NTXContext) error {
+				if !org.SelfService() {
+					return org.ErrNoSelfService
+				}
 				userId, clientId, workspaceId := workspaceCtxTriple(ctx)
 				if userId == "" || c.ucwEntity == nil {
 					return nil

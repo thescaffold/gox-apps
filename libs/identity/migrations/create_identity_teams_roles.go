@@ -19,7 +19,14 @@ func (m *CreateIdentityTeamsRoles) Run(q *sql.Query) error {
 			"description"  varchar(500) NOT NULL DEFAULT '',
 			"created_at"   timestamptz  NOT NULL DEFAULT NOW()
 		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS "idx_identity_teams_name" ON "IdentityTeams" ("workspace_id", lower("name"))`,
+		// IdentityScopedRoles replaces this index (a name may then repeat under another parent), so
+		// running every migration again must not bring it back.
+		`DO $$ BEGIN
+			IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'IdentityTeams' AND column_name = 'name_scope') THEN
+				CREATE UNIQUE INDEX IF NOT EXISTS "idx_identity_teams_name" ON "IdentityTeams" ("workspace_id", lower("name"));
+			END IF;
+		END $$`,
 		`CREATE INDEX IF NOT EXISTS "idx_identity_teams_parent" ON "IdentityTeams" ("parent_id")`,
 		`CREATE TABLE IF NOT EXISTS "IdentityTeamMembers" (
 			"team_id"      varchar(36) NOT NULL,

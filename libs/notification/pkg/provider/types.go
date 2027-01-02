@@ -18,6 +18,9 @@ type SMSMessage struct {
 	Subject string
 	Text    string
 	HTML    string
+	// Once keeps the message from the next provider when one was reached and gave no answer: it is
+	// then never sent twice, and may not arrive. Off, the next is tried.
+	Once bool
 }
 
 type WebMessage struct {

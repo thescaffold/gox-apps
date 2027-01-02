@@ -7,6 +7,7 @@ import (
 
 	"github.com/awesome-goose/goose/types"
 	orgsvc "github.com/thescaffold/gox-apps/libs/identity/pkg/org"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/username"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 )
@@ -21,7 +22,8 @@ func fail(err error) types.Output {
 	switch {
 	case errors.Is(err, orgsvc.ErrNotFound):
 		return response.NotFound(title, "not found")
-	case errors.Is(err, orgsvc.ErrDuplicate), errors.Is(err, orgsvc.ErrHasChild), errors.Is(err, orgsvc.ErrCycle):
+	case errors.Is(err, orgsvc.ErrDuplicate), errors.Is(err, orgsvc.ErrHasChild), errors.Is(err, orgsvc.ErrCycle),
+		errors.Is(err, orgsvc.ErrInUse), errors.Is(err, orgsvc.ErrSeeded):
 		return response.Conflict(title, err.Error())
 	case errors.Is(err, orgsvc.ErrInvalid), errors.Is(err, orgsvc.ErrNotMember), errors.Is(err, orgsvc.ErrPermission):
 		return response.BadRequest(title, err.Error())
@@ -69,16 +71,60 @@ func (c *OrgController) admin(ctx ntxctx.NTXContext, action string) (string, typ
 	return ctx.WorkspaceID, nil
 }
 
+// read answers how much of what (orgsvc.ReadMembers, ReadTeams, ReadRoles) the caller may read, and
+// refuses them when it is nothing.
+func (c *OrgController) read(ctx ntxctx.NTXContext, what string) (string, orgsvc.Reach, types.Output) {
+	if what != orgsvc.ReadRoles {
+		if _, bad := c.member(ctx); bad != nil {
+			return "", orgsvc.Reach{}, bad
+		}
+	} else if ctx.UserID == "" || ctx.WorkspaceID == "" {
+		return "", orgsvc.Reach{}, response.Unauthorized(title, "sign in to a workspace first")
+	}
+	r, err := c.svc.Org().Reads(ctxOf(ctx), ctx.WorkspaceID, ctx.UserID, what)
+	switch {
+	case err != nil:
+		return "", r, fail(err)
+	case r.None() && what == orgsvc.ReadRoles:
+		return "", r, response.Forbidden(title, "only an owner or admin can do this")
+	case r.None():
+		return "", r, response.Forbidden(title, "you do not have permission to see this")
+	}
+	return ctx.WorkspaceID, r, nil
+}
+
 func (c *OrgController) Members(dto *Ctx) types.Output {
-	ws, bad := c.member(dto.Ctx)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadMembers)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().Members(ctxOf(dto.Ctx), ws)
+	out, err := c.svc.Org().MembersIn(ctxOf(dto.Ctx), ws, reach)
 	if err != nil {
 		return fail(err)
 	}
+	if err := c.usernames(dto.Ctx, ws, out); err != nil {
+		return fail(err)
+	}
 	return response.Success(out, title, "members", nil)
+}
+
+// usernames adds the usernames of the people who have one, for a caller who may manage them.
+func (c *OrgController) usernames(ctx ntxctx.NTXContext, ws string, members []orgsvc.Member) error {
+	if !username.On() {
+		return nil
+	}
+	if ok, err := c.svc.Org().Allowed(ctxOf(ctx), ws, ctx.UserID, orgsvc.ManageMembers); err != nil || !ok {
+		return err
+	}
+	accounts, err := username.New(c.svc.Org().DB).In(ctxOf(ctx), ws, nil)
+	by := make(map[string]string, len(accounts))
+	for _, a := range accounts {
+		by[a.UserID] = a.Username
+	}
+	for i := range members {
+		members[i].Username = by[members[i].UserID]
+	}
+	return err
 }
 
 func (c *OrgController) Catalog(dto *Ctx) types.Output {
@@ -127,11 +173,11 @@ func (c *OrgController) RemoveSeat(dto *SeatRemoveReq) types.Output {
 // --- teams ---
 
 func (c *OrgController) ListTeams(dto *Ctx) types.Output {
-	ws, bad := c.member(dto.Ctx)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadTeams)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().ListTeams(ctxOf(dto.Ctx), ws)
+	out, err := c.svc.Org().ListTeamsIn(ctxOf(dto.Ctx), ws, reach)
 	if err != nil {
 		return fail(err)
 	}
@@ -162,6 +208,30 @@ func (c *OrgController) UpdateTeam(dto *TeamUpdateReq) types.Output {
 	return response.Success(t, title, "updated", nil)
 }
 
+func (c *OrgController) SetTeamKind(dto *KindReq) types.Output {
+	ws, bad := c.admin(dto.Ctx, orgsvc.ManageMembers)
+	if bad != nil {
+		return bad
+	}
+	if err := c.svc.Org().SetKind(ctxOf(dto.Ctx), ws, dto.Id, dto.Kind); err != nil {
+		return fail(err)
+	}
+	return response.Success(map[string]any{"id": dto.Id, "kind": dto.Kind}, title, "updated", nil)
+}
+
+// PreviewMove answers who would gain and lose access if the team moved; nothing changes.
+func (c *OrgController) PreviewMove(dto *MoveReq) types.Output {
+	ws, bad := c.admin(dto.Ctx, orgsvc.ManageMembers)
+	if bad != nil {
+		return bad
+	}
+	out, err := c.svc.Org().PreviewMove(ctxOf(dto.Ctx), ws, dto.Id, dto.ParentID)
+	if err != nil {
+		return fail(err)
+	}
+	return response.Success(out, title, "preview", nil)
+}
+
 func (c *OrgController) DeleteTeam(dto *IDReq) types.Output {
 	ws, bad := c.admin(dto.Ctx, orgsvc.ManageMembers)
 	if bad != nil {
@@ -174,9 +244,12 @@ func (c *OrgController) DeleteTeam(dto *IDReq) types.Output {
 }
 
 func (c *OrgController) TeamMembers(dto *IDReq) types.Output {
-	ws, bad := c.member(dto.Ctx)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadMembers)
 	if bad != nil {
 		return bad
+	}
+	if !reach.Has(dto.Id) { // as one that is not there
+		return fail(orgsvc.ErrNotFound)
 	}
 	out, err := c.svc.Org().TeamMembers(ctxOf(dto.Ctx), ws, dto.Id)
 	if err != nil {
@@ -210,11 +283,11 @@ func (c *OrgController) RemoveTeamMember(dto *MemberRemoveReq) types.Output {
 // --- roles ---
 
 func (c *OrgController) ListRoles(dto *Ctx) types.Output {
-	ws, bad := c.admin(dto.Ctx, orgsvc.ManageRoles)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadRoles)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().ListRoles(ctxOf(dto.Ctx), ws)
+	out, err := c.svc.Org().ListRolesIn(ctxOf(dto.Ctx), ws, reach)
 	if err != nil {
 		return fail(err)
 	}
@@ -257,11 +330,11 @@ func (c *OrgController) DeleteRole(dto *IDReq) types.Output {
 }
 
 func (c *OrgController) Assignments(dto *IDReq) types.Output {
-	ws, bad := c.admin(dto.Ctx, orgsvc.ManageRoles)
+	ws, reach, bad := c.read(dto.Ctx, orgsvc.ReadRoles)
 	if bad != nil {
 		return bad
 	}
-	out, err := c.svc.Org().Assignments(ctxOf(dto.Ctx), ws, dto.Id)
+	out, err := c.svc.Org().AssignmentsIn(ctxOf(dto.Ctx), ws, dto.Id, reach)
 	if err != nil {
 		return fail(err)
 	}
@@ -273,10 +346,10 @@ func (c *OrgController) Assign(dto *AssignReq) types.Output {
 	if bad != nil {
 		return bad
 	}
-	if err := c.svc.Org().Assign(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID); err != nil {
+	if err := c.svc.Org().AssignIn(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID, dto.UnitID); err != nil {
 		return fail(err)
 	}
-	return response.Success(map[string]any{"roleId": dto.Id, "subjectType": dto.SubjectType, "subjectId": dto.SubjectID}, title, "assigned", nil)
+	return response.Success(map[string]any{"roleId": dto.Id, "subjectType": dto.SubjectType, "subjectId": dto.SubjectID, "unitId": dto.UnitID}, title, "assigned", nil)
 }
 
 func (c *OrgController) Unassign(dto *UnassignReq) types.Output {
@@ -284,7 +357,7 @@ func (c *OrgController) Unassign(dto *UnassignReq) types.Output {
 	if bad != nil {
 		return bad
 	}
-	if err := c.svc.Org().Unassign(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID); err != nil {
+	if err := c.svc.Org().UnassignIn(ctxOf(dto.Ctx), ws, dto.Id, dto.SubjectType, dto.SubjectID, dto.UnitID); err != nil {
 		return fail(err)
 	}
 	return response.Success(map[string]any{"roleId": dto.Id, "removed": true}, title, "removed", nil)

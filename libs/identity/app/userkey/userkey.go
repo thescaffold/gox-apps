@@ -24,9 +24,9 @@ import (
 )
 
 var ROUTES = router.ForRoutes(
-	router.Get("/user-keys", []any{UserKeyController{}, "List"}, auth.RequireUser()...),
-	router.Post("/user-keys", []any{UserKeyController{}, "Add"}, auth.RequireUser()...),
-	router.Delete("/user-keys/:id", []any{UserKeyController{}, "Remove"}, auth.RequireUser()...),
+	router.Get("/user-keys", []any{UserKeyController{}, "List"}, auth.RequireOwnSignIn()...),
+	router.Post("/user-keys", []any{UserKeyController{}, "Add"}, auth.RequireOwnSignIn()...),
+	router.Delete("/user-keys/:id", []any{UserKeyController{}, "Remove"}, auth.RequireOwnSignIn()...),
 )
 
 // UserKeyModule mounts the routes.

@@ -49,9 +49,10 @@ func holds(ntx ntxctx.NTXContext, match func(string) bool) bool {
 	return false
 }
 
-// PlatformAdmin reports whether a verified caller administers the platform.
+// PlatformAdmin reports whether a verified caller administers the platform. A session that opens
+// one workspace only (pkg/entry) never does.
 func PlatformAdmin(ntx ntxctx.NTXContext) bool {
-	if ntx.UserID == "" {
+	if bound, _ := ntx.User["bound"].(string); ntx.UserID == "" || bound != "" {
 		return false
 	}
 	if root := os.Getenv("ROOT_USER_ID"); root != "" && ntx.UserID == root {

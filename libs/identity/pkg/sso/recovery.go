@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 )
 
 // Recovery is the way back in for a company that requires single sign-on and
@@ -29,6 +31,21 @@ const (
 	grantTTL       = 30 * time.Minute
 	maxStartsPerH  = 5
 )
+
+var recoveryName, recoveryPrefix = RecoveryPrefix, recoveryValue
+
+// SetRecoveryRecord names the TXT record recovery asks for: the label
+// published under the domain ("_acme-sso-recovery") and what its value starts
+// with ("acme-sso-recovery="). Empty arguments keep the defaults.
+func SetRecoveryRecord(label, value string) {
+	recoveryName, recoveryPrefix = RecoveryPrefix, recoveryValue
+	if label != "" {
+		recoveryName = label
+	}
+	if value != "" {
+		recoveryPrefix = value
+	}
+}
 
 // Errors a caller can match.
 var (
@@ -68,7 +85,11 @@ func hashProof(t string) string {
 // StartRecovery issues a challenge for an address whose company requires SSO.
 func (s *Store) StartRecovery(ctx context.Context, email string) (*RecoveryChallenge, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	conn, err := s.ForEmail(ctx, email)
+	find := s.ForEmail
+	if entry.On() {
+		find = s.OwnerForEmail
+	}
+	conn, err := find(ctx, email)
 	if err != nil || !conn.Enforce {
 		return nil, ErrRecoveryNotNeeded
 	}
@@ -95,7 +116,7 @@ func (s *Store) StartRecovery(ctx context.Context, email string) (*RecoveryChall
 	if err != nil {
 		return nil, err
 	}
-	return &RecoveryChallenge{Host: RecoveryPrefix + "." + domain, Type: "TXT", Value: recoveryValue + token, ExpiresAt: exp}, nil
+	return &RecoveryChallenge{Host: recoveryName + "." + domain, Type: "TXT", Value: recoveryPrefix + token, ExpiresAt: exp}, nil
 }
 
 // VerifyRecovery checks the DNS record and, when it carries the challenge
@@ -118,16 +139,16 @@ func (s *Store) VerifyRecovery(ctx context.Context, email string) (time.Time, er
 	if err != nil {
 		return time.Time{}, err
 	}
-	txts, err := s.lookupTXT(ctx, RecoveryPrefix+"."+row.Domain)
+	txts, err := s.lookupTXT(ctx, recoveryName+"."+row.Domain)
 	if err != nil {
 		return time.Time{}, ErrRecoveryNotFound
 	}
 	for _, t := range txts {
 		t = strings.TrimSpace(strings.Trim(t, `"`))
-		if !strings.HasPrefix(t, recoveryValue) {
+		if !strings.HasPrefix(t, recoveryPrefix) {
 			continue
 		}
-		got := hashProof(strings.TrimPrefix(t, recoveryValue))
+		got := hashProof(strings.TrimPrefix(t, recoveryPrefix))
 		if subtle.ConstantTimeCompare([]byte(got), []byte(row.TokenHash)) == 1 {
 			until := now.Add(grantTTL)
 			if err := s.DB.WithContext(ctx).Table("IdentitySsoRecoveries").

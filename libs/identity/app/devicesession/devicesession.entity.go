@@ -23,6 +23,15 @@ type DeviceSession struct {
 	SsoConnectionId string `gorm:"column:sso_connection_id;type:varchar(36);default:''" json:"-"`
 	SsoNameId       string `gorm:"column:sso_name_id;type:text;default:''"              json:"-"`
 	SsoSessionIndex string `gorm:"column:sso_session_index;type:text;default:''"        json:"-"`
+	// The only workspace the session opens ("" for any), and the one whose single sign-on made it
+	// (pkg/entry).
+	BoundWorkspaceId string `gorm:"column:bound_workspace_id;type:varchar(36);default:''" json:"-"`
+	SsoWorkspaceId   string `gorm:"column:sso_workspace_id;type:varchar(36);default:''"   json:"-"`
+	// SsoProof is the settings its connection worked with (sso.Connection.Fingerprint).
+	SsoProof string `gorm:"column:sso_proof;type:varchar(64);default:''" json:"-"`
+	// HandedFrom is the session at the workspace's own sign-in address this one came from, ""
+	// for none; it ends with that one (app/auth/handoff.go).
+	HandedFrom string `gorm:"column:handed_from;type:varchar(36);default:''" json:"-"`
 	// Amr and AuthTime: how the session's second step was passed ("otp", "webauthn",
 	// "recovery"; "" for none) and when, carried in its tokens (amr, auth_time).
 	Amr      string     `gorm:"column:amr;type:varchar(64);default:''" json:"-"`

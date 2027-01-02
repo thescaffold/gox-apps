@@ -6,6 +6,7 @@ import (
 
 	"github.com/awesome-goose/goose/types"
 	identityclientlog "github.com/thescaffold/gox-apps/libs/identity/app/clientlog"
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
 	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 	"github.com/thescaffold/gox-packages/libs/core/response"
 	"github.com/thescaffold/gox-packages/libs/core/utils"
@@ -170,7 +171,7 @@ func (c *AuthController) OAuthAccessToken(dto *OAuthAccessTokenDto) types.Output
 	if err != nil {
 		return response.Unauthorized(title, "invalid or expired auth-code")
 	}
-	return response.Success(c.sessionPayload(u, redeemed.ClientId, "", map[string]any{
+	return response.Success(c.sessionPayload(u, redeemed.ClientId, "", entry.Site{}, map[string]any{
 		"user":         maskUser(u),
 		"accessToken":  access,
 		"refreshToken": refresh,

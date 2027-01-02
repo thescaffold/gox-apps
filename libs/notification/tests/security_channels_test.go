@@ -1,6 +1,8 @@
 package tests
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -71,5 +73,23 @@ func TestDeliver_OtherMessagesStillFollowPreferences(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("a message sent on no channel was reported delivered")
+	}
+}
+
+// A host's gate can hold back an SMS; the reason is on the notification.
+func TestDeliver_AGateRefusesAnSMS(t *testing.T) {
+	provider.SetSMSGate(func(context.Context, provider.SMSRequest) error { return errors.New("over the limit") })
+	defer provider.SetSMSGate(nil)
+	svc, db, _ := deliverFixture(t)
+	t.Setenv("NOTIFICATION_SMS_DEFAULT_PROVIDER", "capture")
+	key := "code-" + uuid.NewString()[:8]
+	seedCodeTemplate(t, db, key)
+	phone := "+23480" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+	err := svc.Deliver(map[string]any{
+		"reference": "ref-" + uuid.NewString(), "key": key, "userId": "u-" + uuid.NewString()[:8], "subject": "Your code",
+		"channels": []string{"sms"}, "type": provider.TypeSecurity, "data": map[string]any{"owner": phone, "code": "482913"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "over the limit") || len(smsTo(phone)) != 0 {
+		t.Fatalf("%v, sent %+v", err, smsTo(phone))
 	}
 }

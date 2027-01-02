@@ -9,7 +9,8 @@
 // EnableAppendOnly installs a Postgres trigger that refuses UPDATE and DELETE
 // on AuditLogs, and makes the log API's update and delete routes answer 403.
 // Purge is the one way rows leave: the retention job, inside a transaction
-// that sets audit.purge.
+// that sets audit.purge. PurgeBatch is Purge a few rows at a time, for a log too
+// big to clear in one statement.
 package record
 
 import (
@@ -113,6 +114,20 @@ func EnableAppendOnly(db *gorm.DB) error {
 // Purge deletes entries created before cutoff (retention, e.g. one year) and
 // returns how many. It is the only delete the append-only trigger allows.
 func Purge(db *gorm.DB, cutoff time.Time) (int64, error) {
+	return purge(db, `DELETE FROM "AuditLogs" WHERE created_at < ?`, cutoff)
+}
+
+// PurgeBatch is Purge of at most limit entries, the oldest first. Repeat it
+// while it answers limit: each batch commits on its own, so the log stays
+// open to writers and a job that is stopped carries on where it was.
+func PurgeBatch(db *gorm.DB, cutoff time.Time, limit int) (int64, error) {
+	if limit < 1 {
+		return 0, fmt.Errorf("%w: a batch has at least one entry", ErrInvalid)
+	}
+	return purge(db, `DELETE FROM "AuditLogs" WHERE id IN (SELECT id FROM "AuditLogs" WHERE created_at < ? ORDER BY created_at LIMIT ?)`, cutoff, limit)
+}
+
+func purge(db *gorm.DB, stmt string, args ...any) (int64, error) {
 	var n int64
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if db.Dialector.Name() == "postgres" {
@@ -120,7 +135,7 @@ func Purge(db *gorm.DB, cutoff time.Time) (int64, error) {
 				return err
 			}
 		}
-		res := tx.Exec(`DELETE FROM "AuditLogs" WHERE created_at < ?`, cutoff)
+		res := tx.Exec(stmt, args...)
 		n = res.RowsAffected
 		return res.Error
 	})

@@ -22,6 +22,20 @@ type TeamUpdateReq struct {
 	ParentID    *string           `json:"parentId"`
 }
 
+// KindReq changes what kind of unit a team is.
+type KindReq struct {
+	Ctx  ntxctx.NTXContext `context:"ntx"`
+	Id   string            `param:"id"`
+	Kind string            `json:"kind"`
+}
+
+// MoveReq asks what a move would change.
+type MoveReq struct {
+	Ctx      ntxctx.NTXContext `context:"ntx"`
+	Id       string            `param:"id"`
+	ParentID string            `query:"parentId"`
+}
+
 type IDReq struct {
 	Ctx ntxctx.NTXContext `context:"ntx"`
 	Id  string            `param:"id"`
@@ -60,6 +74,8 @@ type AssignReq struct {
 	Id          string            `param:"id"`
 	SubjectType string            `json:"subjectType"`
 	SubjectID   string            `json:"subjectId"`
+	// UnitID limits the role to a unit and everything beneath it; empty is the whole workspace.
+	UnitID string `json:"unitId"`
 }
 
 type UnassignReq struct {
@@ -67,6 +83,7 @@ type UnassignReq struct {
 	Id          string            `param:"id"`
 	SubjectType string            `param:"subjectType"`
 	SubjectID   string            `param:"subjectId"`
+	UnitID      string            `query:"unitId"`
 }
 
 // SeatReq changes a person's seat (owner, admin, member, guest… see org.SeatRoles).

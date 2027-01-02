@@ -1,6 +1,9 @@
 package auth
 
-import ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
+import (
+	"github.com/thescaffold/gox-apps/libs/identity/pkg/entry"
+	ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
+)
 
 // InitiateDto carries POST /initiate — register step 1. Mirrors TS
 // InitiateUserDto (ntx-apps app.dto.ts:270-287), minus `sessionId` (the
@@ -8,6 +11,7 @@ import ntxctx "github.com/thescaffold/gox-packages/libs/core/context"
 // package doc).
 type InitiateDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
+	Site     entry.Site        `context:"site"`
 	Ref      string            `json:"ref"      binding:"required"`
 	Type     string            `json:"type"     binding:"required"`
 	ClientId string            `json:"clientId" binding:"required"`
@@ -28,6 +32,7 @@ type VerifyDto struct {
 // fields (workspaceId/roleTypeId) — Origine has no invite flow wired yet.
 type SecretDto struct {
 	Ctx           ntxctx.NTXContext `context:"ntx"`
+	Site          entry.Site        `context:"site"`
 	Token         string            `json:"token"          binding:"required"`
 	Secret        string            `json:"secret"         binding:"required"`
 	ConfirmSecret string            `json:"confirmSecret"  binding:"required"`
@@ -52,6 +57,7 @@ type SecretDto struct {
 // across sessions via a cookie.
 type LoginDto struct {
 	Ctx       ntxctx.NTXContext `context:"ntx"`
+	Site      entry.Site        `context:"site"`
 	Ref       string            `json:"ref"       binding:"required"`
 	Secret    string            `json:"secret"    binding:"required"`
 	ClientId  string            `json:"clientId"  binding:"required"`
@@ -102,6 +108,7 @@ type UpdateAttributesDto struct {
 // holds before anyone has signed in.
 type SessionsDto struct {
 	Ctx    ntxctx.NTXContext `context:"ntx"`
+	Site   entry.Site        `context:"site"`
 	Cookie string            `header:"Cookie"`
 }
 
@@ -110,6 +117,7 @@ type SessionsDto struct {
 // out, as TS's LogoutUserDto does.
 type LogoutDto struct {
 	Ctx      ntxctx.NTXContext `context:"ntx"`
+	Site     entry.Site        `context:"site"`
 	Cookie   string            `header:"Cookie"`
 	Device   string            `json:"device"`
 	UserId   string            `json:"userId"`

@@ -18,6 +18,8 @@ Go/Goose microservice for audit logging and activity aggregation.
 
 `record.EnableAppendOnly(db)` installs a Postgres trigger that refuses UPDATE and DELETE on `AuditLogs` (except `record.Purge`) and makes the API's update and delete routes answer 403. A host that installs its own trigger calls `record.DeclareAppendOnly()` instead: the routes answer 403 and its trigger is left alone.
 
+Retention is the host's: `record.Purge(db, cutoff)` deletes the entries from before `cutoff` in one transaction, and `record.PurgeBatch(db, cutoff, limit)` at most `limit` of them, oldest first, for a job that repeats it until it answers fewer than `limit`.
+
 ## Entities
 
 - **Log** — userId, clientId, workspaceId, group, service, entityId, entityName, action, desc, meta, status

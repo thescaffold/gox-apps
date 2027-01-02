@@ -274,6 +274,14 @@ func TestStripeMerchant(t *testing.T) {
 		t.Errorf("read = %+v %v %v", got, err, got.PaidFor(in))
 	}
 	pi := session["payment_intent"].(map[string]any)
+	charge := pi["latest_charge"].(map[string]any)
+	charge["disputed"] = true
+	if was := got.Disputed; was {
+		t.Error("disputed before anybody did")
+	}
+	if got, _ = p.ReadPurchase("cs_1", "acct_1"); !got.Disputed || got.State != payment.PurchasePaid {
+		t.Errorf("a disputed payment = %+v", got)
+	}
 	pi["latest_charge"].(map[string]any)["balance_transaction"].(map[string]any)["currency"] = "gbp"
 	if got, _ = p.ReadPurchase("cs_1", "acct_1"); got.FeeKnown {
 		t.Error("a fee in another currency was taken for the payment's")
@@ -394,5 +402,31 @@ func TestFakeMerchant(t *testing.T) {
 	}
 	if acc, _ = s.ReadAccount(acc.ID); !acc.Ready {
 		t.Errorf("account after its page = %+v", acc)
+	}
+}
+
+// A provider that takes the call and never answers holds nobody up: the call ends, and settles nothing.
+func TestMerchantTimeout(t *testing.T) {
+	gate := make(chan struct{})
+	_, url := newStandIn(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(gate) })
+	t.Setenv("PSK_BASE_URL", url)
+	t.Setenv("STR_BASE_URL", url)
+	p, s := providers.NewPaystack(), providers.NewStripe()
+	p.SetTimeout(50 * time.Millisecond)
+	s.SetTimeout(50 * time.Millisecond)
+	for _, m := range []payment.Merchant{p, s} {
+		_, err := m.ReadPurchase("x", "")
+		if _, ok := payment.IsProviderError(err); !ok || payment.Refusal(err) {
+			t.Errorf("%s: %v", m.Name(), err)
+		}
+		if _, err := m.RefundPurchase(payment.RefundInput{Reference: "r", Transaction: "1", Amount: 1, Currency: "NGN"}); err == nil {
+			t.Errorf("%s: a refund nobody answered for", m.Name())
+		}
 	}
 }

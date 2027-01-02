@@ -140,6 +140,52 @@ func TestCodes(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Used != 2 || list[0].Held != 1 {
 		t.Errorf("list = %+v %v", list, err)
 	}
+	// o4 gave its use up, somebody else has the last one, and then o4 is paid: that is not within the limit
+	if _, err := Save(ctx, db, Code{WorkspaceID: "ws1", Token: "once", Kind: Percent, Amount: 9000, Uses: 1, UsesEach: 1}); err != nil {
+		t.Fatal(err)
+	}
+	one := HoldInput{Workspace: "ws1", Token: "once", User: "u4", Reference: "o4", Currency: "NGN", Amount: 10_000, Until: until}
+	if _, err := hold(one); err != nil {
+		t.Fatal(err)
+	}
+	if err := Release(ctx, db, "ws1", "o4"); err != nil {
+		t.Fatal(err)
+	}
+	one.User, one.Reference = "u5", "o5"
+	if _, err := hold(one); err != nil {
+		t.Fatal(err)
+	}
+	if err := Take(ctx, db, "ws1", "o4"); !errors.Is(err, ErrUsedUp) {
+		t.Errorf("taken when it was used up: %v", err)
+	}
+	for range 2 { // what is held is the order's
+		if err := Take(ctx, db, "ws1", "o5"); err != nil {
+			t.Errorf("taking what was held: %v", err)
+		}
+	}
+	if err := Take(ctx, db, "ws1", "an order without a code"); err != nil {
+		t.Error(err)
+	}
+	if got, _ := Find(ctx, db, "ws1", "once"); got.Used != 1 || got.Held != 0 {
+		t.Errorf("once = %+v", got)
+	}
+	// with more uses it is within the limit for o4 again, and not for another order of u5's
+	got, _ := Find(ctx, db, "ws1", "once")
+	got.Uses = 9
+	if _, err := Save(ctx, db, *got); err != nil {
+		t.Fatal(err)
+	}
+	if err := Take(ctx, db, "ws1", "o4"); err != nil {
+		t.Errorf("taken again: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO "CapitalVouchers" ("id", "created_at", "updated_at", "user_id", "client_id", "workspace_id", "voucher_type_id", "status", "reference", "value", "expires_at")
+		VALUES ('v6', now(), now(), 'u5', 'shop', 'ws1', ?, 'released', 'o6', 1, now())`, got.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Take(ctx, db, "ws1", "o6"); !errors.Is(err, ErrUsedEach) {
+		t.Errorf("a second use of one buyer's: %v", err)
+	}
+
 	if err := Forget(ctx, db, "ws1", "u1"); err != nil {
 		t.Fatal(err)
 	}

@@ -92,6 +92,9 @@ type Purchased struct {
 	ProviderFee int64
 	FeeKnown    bool
 	PaidAt      time.Time
+	// Disputed: the buyer's bank is taking a paid payment back, or has (Stripe; Paystack tells of
+	// disputes in its dashboard only).
+	Disputed bool
 }
 
 // Ours reports whether the payment carries product's own tag. Another tag, and none at all, are
@@ -173,8 +176,10 @@ type Merchant interface {
 	// account. One the provider doesn't have is PurchaseUnknown, not an error.
 	ReadPurchase(id, account string) (*Purchased, error)
 	// RefundPurchase gives back Amount of a payment. It looks for a refund under the reference
-	// first, so that one whose answer was lost is not made twice; two calls at the same moment are
-	// the host's to prevent.
+	// first, so that one whose answer was lost is not made twice. Two calls at the same moment are
+	// the host's to prevent, and so is a call soon after one without an answer: the provider may
+	// still be making that one (Paystack has no idempotency key for refunds). Ask ReadRefund for a
+	// while first.
 	RefundPurchase(in RefundInput) (*Refunded, error)
 	// ReadRefund is the refund of in.Reference.
 	ReadRefund(in RefundInput) (*Refunded, error)

@@ -110,6 +110,7 @@ func (s *Stripe) ReadPurchase(id, account string) (*capitalpayment.Purchased, er
 		if back := whole(charge["amount_refunded"]); back > 0 && back >= whole(charge["amount"]) {
 			out.State = capitalpayment.PurchaseReversed
 		}
+		out.Disputed, _ = charge["disputed"].(bool)
 	case status == "complete" && textOf(pi["status"]) == "processing":
 		out.State = capitalpayment.PurchasePending
 	case status == "complete", status == "expired": // complete and not paid: a delayed payment that failed

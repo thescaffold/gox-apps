@@ -12,8 +12,9 @@ Off until a host uses it; nothing changes for hosts that don't. One migration, `
 - **Provider by currency:** `PAYMENTS_ROUTES` (`NGN:paystack,*:stripe` by default) and `providers.MerchantsFromEnv()`, for one-off payments. Card checks and budgets keep their own providers.
 - **`payment.Merchant`** (Paystack, Stripe, a stand-in): payments the server opens and asks about (`OpenPurchase`, `ReadPurchase`, `PaidFor`), with the product's tag checked strictly, and no webhook needed.
 - **Straight to a merchant's account:** Paystack subaccounts with a flat split, and Stripe Express accounts with direct charges and an application fee. `payment.MerchantAccounts` makes them and asks the provider whether they are ready.
+- **Time limits:** `SetTimeout` on the Paystack and Stripe providers ends a call that gets no answer. Providers from `MerchantsFromEnv` have 25 seconds; the others none, as before.
 - **Refunds** in full or in part, also of split payments, each under the host's own reference and made once.
-- **Package `voucher`:** codes of a workspace's own, percent or fixed, for some items, with limits that hold under many buyers at once. The voucher routes leave them out.
+- **Package `voucher`:** codes of a workspace's own, percent or fixed, for some items, with limits that hold under many buyers at once, and for an order that is paid after it gave its use up (`Take`). The voucher routes leave them out.
 
 ## audit v0.0.16 — clearing a big log in batches
 

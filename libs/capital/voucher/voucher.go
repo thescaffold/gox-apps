@@ -315,8 +315,42 @@ func Extend(ctx context.Context, tx *gorm.DB, workspace, reference string, until
 		until.UTC(), time.Now().UTC(), workspace, reference).Error
 }
 
+// Take makes the use of an order that was paid final, within the code's limits. One that is still
+// held is the order's. One that ran out or was given back before the money came is taken again only
+// if there is one left: ErrUsedUp or ErrUsedEach says that there is none, and then nothing changes
+// and the host decides (Spend, or the money goes back). Call it in the order's transaction.
+func Take(ctx context.Context, tx *gorm.DB, workspace, reference string) error {
+	db, now := tx.WithContext(ctx), time.Now().UTC()
+	var id string
+	if err := db.Raw(`SELECT "voucher_type_id" FROM "CapitalVouchers" WHERE "workspace_id" = ? AND "reference" = ?`, workspace, reference).Scan(&id).Error; err != nil || id == "" {
+		return err // no code was used
+	}
+	var uses, each int
+	if err := db.Raw(`SELECT "uses", "uses_each" FROM "CapitalVoucherTypes" WHERE "id" = ? FOR UPDATE`, id).Row().Scan(&uses, &each); err != nil {
+		return err
+	}
+	args := map[string]any{"id": id, "ws": workspace, "ref": reference, "now": now}
+	var n struct {
+		Mine, All, Each int
+	}
+	if err := db.Raw(`SELECT count(*) FILTER (WHERE "reference" = @ref) AS mine, count(*) AS all,
+		count(*) FILTER (WHERE "user_id" <> '' AND "user_id" = (SELECT "user_id" FROM "CapitalVouchers" WHERE "workspace_id" = @ws AND "reference" = @ref)) AS each
+		FROM "CapitalVouchers" WHERE "voucher_type_id" = @id AND `+live, args).Scan(&n).Error; err != nil {
+		return err
+	}
+	switch {
+	case n.Mine > 0:
+	case uses > 0 && n.All >= uses:
+		return ErrUsedUp
+	case each > 0 && n.Each >= each:
+		return ErrUsedEach
+	}
+	return Spend(ctx, tx, workspace, reference)
+}
+
 // Spend makes the use of an order that was paid final. One that ran out or was given back before
-// the money came is spent too, even above the limit: the buyer paid what the code left.
+// the money came is spent too, even above the limit: the buyer paid what the code left. Take keeps
+// to the limit.
 func Spend(ctx context.Context, tx *gorm.DB, workspace, reference string) error {
 	return setState(ctx, tx, workspace, reference, Used)
 }

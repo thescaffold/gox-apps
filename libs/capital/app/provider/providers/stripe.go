@@ -494,6 +494,11 @@ const StripeAPIVersion = "2025-03-31.basil"
 // and every other error status (401, 403, 409, 429, 5xx, idempotency_error),
 // come back as a *ProviderError.
 func (s *Stripe) do(op, method, path string, form url.Values, idempotencyKey ...string) (map[string]any, *refusal, error) {
+	return s.doAs("", op, method, path, form, idempotencyKey...)
+}
+
+// doAs is do on a connected account (Stripe-Account); "" is the key's own.
+func (s *Stripe) doAs(account, op, method, path string, form url.Values, idempotencyKey ...string) (map[string]any, *refusal, error) {
 	var body io.Reader
 	if form != nil && method != "GET" {
 		body = strings.NewReader(form.Encode())
@@ -504,6 +509,9 @@ func (s *Stripe) do(op, method, path string, form url.Values, idempotencyKey ...
 	}
 	req.SetBasicAuth(s.apiKey, "")
 	req.Header.Set("Stripe-Version", StripeAPIVersion)
+	if account != "" {
+		req.Header.Set("Stripe-Account", account)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}

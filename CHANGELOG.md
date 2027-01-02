@@ -38,6 +38,10 @@ Needs core v0.0.35: a session limited to one workspace never administers the pla
 - **`pkg/table`:** reads uploaded CSV and Excel files within limits of size, time and memory, and writes CSV that no spreadsheet runs as a formula.
 - File resources are marked platform-wide, so a host can turn on the CRUD tenant guard. Built outside the workspace, figs now asks for the core version that has this.
 
+## assets v0.0.10 — a tenant guard can be on
+
+- File resources are marked platform-wide, so a host can turn on the CRUD tenant guard. Built outside the workspace, assets now asks for the core version that has this.
+
 ---
 
 ## capital v0.2.0 — one Stripe customer per workspace

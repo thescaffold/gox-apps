@@ -86,7 +86,8 @@ func (c *VoucherController) OnRegister() {
 
 // ListAvailable mirrors TS @Get('list') — iterates every VoucherType and
 // returns only those whose `rules` allow the current (user, client, workspace,
-// scope) tuple. The `rules` field is stripped from response payloads.
+// scope) tuple. The `rules` field is stripped from response payloads. The codes
+// a workspace gives its own buyers (package voucher) are not among them.
 func (c *VoucherController) ListAvailable(dto *VoucherListDto) types.Output {
 	pref := dto.Ctx.Preference
 	title := c.lang.Translate("apps.capital.voucher.title", nil, pref)
@@ -94,12 +95,12 @@ func (c *VoucherController) ListAvailable(dto *VoucherListDto) types.Output {
 		return response.Success([]any{}, title,
 			c.lang.Translate("apps.capital.voucher.success", nil, pref), nil)
 	}
-	total, _ := c.voucherTypeEntity.Count(``)
+	total, _ := c.voucherTypeEntity.Count(`"workspace_id" = ''`)
 	perPage := int64(100)
 	pages := (total + perPage - 1) / perPage
 	available := []any{}
 	for page := int64(1); page <= pages; page++ {
-		types, _ := c.voucherTypeEntity.Find(int((page-1)*perPage), int(perPage), ``)
+		types, _ := c.voucherTypeEntity.Find(int((page-1)*perPage), int(perPage), `"workspace_id" = ''`)
 		for i := range types {
 			vt := &types[i]
 			if !c.isAvailable(dto.Ctx, dto.Scope, vt) {
@@ -131,7 +132,7 @@ func (c *VoucherController) Verify(dto *VoucherVerifyDto) types.Output {
 		return response.BadRequest(title,
 			c.lang.Translate("apps.capital.voucher.error.invalid-voucher-type", nil, pref))
 	}
-	vt, _ := c.voucherTypeEntity.First(`"token" = ?`, dto.Token)
+	vt, _ := c.voucherTypeEntity.First(`"token" = ? AND "workspace_id" = ''`, dto.Token)
 	if vt == nil {
 		return response.BadRequest(title,
 			c.lang.Translate("apps.capital.voucher.error.invalid-voucher-type", nil, pref))

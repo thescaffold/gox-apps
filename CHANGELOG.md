@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## audit v0.0.16 — clearing a big log in batches
+
+- **`record.PurgeBatch(db, cutoff, limit)`** deletes at most `limit` old entries, the oldest first, each batch in its own transaction, for a retention job over a log too big to clear in one statement. `Purge` is unchanged.
+
 ## identity v0.0.39 — a workspace's own sign-in; usernames and PINs; stricter single sign-on
 
 **What changes for every host** (the rest is off until a host turns it on):
